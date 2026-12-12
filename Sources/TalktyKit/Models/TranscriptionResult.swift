@@ -8,9 +8,12 @@ public struct TranscriptionResult: Sendable {
     public let errorMessage: String?
     /// The user pressed ESC mid-run. Distinct from a failure: nothing to report.
     public let wasCancelled: Bool
+    /// Before final cleanup and replacements. Separate from a prompt's input.
+    public let originalRecognition: String?
 
     public init(text: String, duration: TimeInterval, success: Bool = true,
-                errorMessage: String? = nil, wasCancelled: Bool = false) {
+                errorMessage: String? = nil, wasCancelled: Bool = false, originalRecognition: String? = nil) {
+        self.originalRecognition = originalRecognition
         self.text = text
         self.timestamp = Date()
         self.duration = duration
@@ -37,8 +40,11 @@ public struct HistoryEntry: Codable, Identifiable, Equatable, Sendable {
     public let timestamp: Date
     public let durationSeconds: Double
     public var rawTranscription: String? = nil
+    public var originalRecognition: String? = nil
 
-    public init(text: String, timestamp: Date = Date(), durationSeconds: Double, rawTranscription: String? = nil) {
+    public init(text: String, timestamp: Date = Date(), durationSeconds: Double, rawTranscription: String? = nil,
+                originalRecognition: String? = nil) {
+        self.originalRecognition = originalRecognition
         self.text = text
         self.timestamp = timestamp
         self.durationSeconds = durationSeconds

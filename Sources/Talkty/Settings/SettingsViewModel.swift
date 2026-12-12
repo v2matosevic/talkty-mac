@@ -48,6 +48,7 @@ final class SettingsViewModel: ObservableObject {
         self.onApply = onApply
         let s = store.settings
         self.draft = s
+        if s.autoDetectLanguage { self.draft.language = "auto" }
         self.vocabularyText = (s.customVocabulary ?? DefaultVocabulary.codingTerms).joined(separator: ", ")
         self.replacementsText = ReplacementRules.format(s.textReplacements ?? DefaultVocabulary.defaultReplacements)
         self.inputDevices = AudioDevices.inputDevices()
@@ -75,6 +76,7 @@ final class SettingsViewModel: ObservableObject {
     // MARK: Save / cancel
 
     func save() {
+        draft.autoDetectLanguage = draft.language == "auto"
         draft.customVocabulary = vocabularyText
             .split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
         draft.textReplacements = ReplacementRules.parse(replacementsText)

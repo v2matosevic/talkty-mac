@@ -36,11 +36,21 @@ final class DictationController {
     /// started with; a mismatch means it was cancelled and its output is dropped.
     private var takeID = 0
     private var transcribeTask: Task<Void, Never>?
+    private var deadline: Task<Void, Never>?
+    private var activeTake: RetryRecording?
+    private var retrying = false
+    private var recordingSettings: AppSettings?
+    private var targetPID: pid_t?
+    private var clipboardRevision = 0
+    private var stopTime: TimeInterval = 0
+    private var waitingForMic = false
 
     /// Idle model eviction (see `Constants.modelIdleUnload`).
     private var idleTimer: Timer?
     private var unloadedForIdle = false
     private var reloadTask: Task<Bool, Never>?
+    private var modelWork: Task<Void, Never>?
+    private var loadAfterTake = false
 
     init(state: AppState, settings: SettingsStore, history: HistoryStore, overlay: OverlayController) {
         self.state = state
@@ -52,6 +62,7 @@ final class DictationController {
         hotkey.onKeyDown = { [weak self] in self?.handleKeyDown() }
         hotkey.onKeyUp = { [weak self] in self?.handleKeyUp() }
         hotkey.onCancel = { [weak self] in self?.cancel() }
+        state.onRetry = { [weak self] in self?.retry() }
     }
 
     // MARK: Hotkey
@@ -92,13 +103,24 @@ final class DictationController {
     }
     /// Push-to-talk: releasing the hotkey stops + transcribes.
     private func pttStop() {
+        waitingForMic = false
         if state.recordingState == .listening { stopAndTranscribe() }
     }
 
     // MARK: Model
 
     func loadModel() {
+        if state.recordingState == .listening || state.recordingState == .transcribing {
+            loadAfterTake = true
+            return
+        }
+        loadAfterTake = false
+        waitingForMic = false
+        cancelPendingReset()
         stopIdleTimer()
+        modelWork?.cancel()
+        let previousWork = modelWork
+        let previousReload = reloadTask
         unloadedForIdle = false
         reloadTask = nil
         let spec = settings.settings.model
@@ -114,13 +136,16 @@ final class DictationController {
         let useGPU = settings.settings.useGPU
         let transcription = self.transcription
         Log.info("Load model: \(spec.id) (gpu=\(useGPU))…")
-        Task.detached(priority: .userInitiated) {
+        modelWork = Task.detached(priority: .userInitiated) { [weak self] in
+            await previousWork?.value
+            _ = await previousReload?.value
+            guard !Task.isCancelled else { return }
             let t0 = Date()
             let ok = transcription.loadModel(spec, useGPU: useGPU)
             let dt = -t0.timeIntervalSinceNow
             Log.info("Load model: \(ok ? "ready" : "FAILED") in \(String(format: "%.2f", dt))s (incl. warmup)")
             await MainActor.run { [weak self] in
-                guard let self else { return }
+                guard let self, !Task.isCancelled else { return }
                 self.state.modelLoaded = ok
                 self.state.recordingState = ok ? .idle : .noModel
                 self.state.statusText = ok ? "Ready"
@@ -151,11 +176,12 @@ final class DictationController {
         case .idle, .copied, .cancelled, .failed: break
         default: armIdleTimer(); return   // mid-take or loading: try again later
         }
-        guard settings.settings.unloadModelWhenIdle, !unloadedForIdle, transcription.isModelLoaded else { return }
+        // Never block the UI waiting for the native decoder lock.
+        guard settings.settings.unloadModelWhenIdle, !unloadedForIdle, state.modelLoaded else { return }
         unloadedForIdle = true
         let transcription = self.transcription
         Log.info("Idle: no take for \(Int(Constants.modelIdleUnload)) s, freeing the model's memory (reloads on next take)")
-        Task.detached(priority: .utility) { transcription.unload() }
+        modelWork = Task.detached(priority: .utility) { transcription.unload() }
     }
 
     /// Kick off the reload the moment a recording starts, so it runs while the user
@@ -166,7 +192,9 @@ final class DictationController {
         let useGPU = settings.settings.useGPU
         let transcription = self.transcription
         Log.info("Idle reload: \(spec.id) loading while you speak")
+        let eviction = modelWork
         reloadTask = Task.detached(priority: .userInitiated) {
+            await eviction?.value
             let t0 = Date()
             let ok = transcription.loadModel(spec, useGPU: useGPU)
             Log.info("Idle reload: \(ok ? "ready" : "FAILED") in \(String(format: "%.2f", -t0.timeIntervalSinceNow))s")
@@ -194,9 +222,12 @@ final class DictationController {
             NotificationCenter.default.post(name: .talktyOpenSettings, object: nil)
             return
         }
+        guard !waitingForMic else { return }
+        waitingForMic = true
         Log.info("▶ Dictation start requested")
         PermissionsService.requestMicrophone { [weak self] granted in
-            guard let self else { return }
+            guard let self, self.waitingForMic else { return }
+            self.waitingForMic = false
             guard granted else {
                 Log.warning("Microphone permission denied")
                 self.notify("Microphone access needed", "Enable it in System Settings → Privacy → Microphone.")
@@ -215,22 +246,20 @@ final class DictationController {
             Date().timeIntervalSince($0) < Constants.takeContinuationWindow
         } ?? false
         let s = settings.settings
-        if s.duckVolumeWhileRecording {
-            ducking.duck(to: s.volumeDuckLevel)
-        }
-        if s.soundFeedback { Sounds.start() }
+        let requested = ProcessInfo.processInfo.systemUptime
         let deviceID = s.selectedMicrophoneId.flatMap { AudioDevices.device(forUID: $0)?.id }
-        Log.info("Capture: mic=\(s.selectedMicrophoneId ?? "system default") "
-            + "duck=\(s.duckVolumeWhileRecording ? "\(Int(s.volumeDuckLevel * 100))%" : "off")")
         do {
             try audio.start(deviceID: deviceID)
         } catch {
             Log.error("Failed to start capture: \(error)")
-            if s.duckVolumeWhileRecording { ducking.restore() }
             notify("Couldn't start recording", "\(error.localizedDescription)")
             armIdleTimer()
             return
         }
+        recordingSettings = s
+        Log.info("Recorder ready in \(Int(1000 * (ProcessInfo.processInfo.systemUptime - requested)))ms")
+        if s.duckVolumeWhileRecording { ducking.duck(to: s.volumeDuckLevel) }
+        if s.soundFeedback { Sounds.start() }
         takeID &+= 1
         startIdleReloadIfNeeded()
         // Prompting is per-take: every recording starts with it OFF; the user toggles
@@ -246,41 +275,84 @@ final class DictationController {
     }
 
     private func stopAndTranscribe() {
+        let stopped = ProcessInfo.processInfo.systemUptime
+        let take = audio.stop()
         Log.info("■ Stop requested after \(String(format: "%.1f", state.elapsed))s")
         stopTimer()
-        let take = audio.stop()   // cheap: raw buffer handoff, no resample/trim
-        if settings.settings.duckVolumeWhileRecording {
-            ducking.restore()
+        let snapshot = recordingSettings ?? settings.settings
+        recordingSettings = nil
+        if snapshot.duckVolumeWhileRecording { ducking.restore() }
+        recognize(take, settingsSnapshot: snapshot, retry: false, stopped: stopped)
+    }
+
+    private func retry() {
+        guard state.canRetry, !waitingForMic, let saved = state.retryRecording else { return }
+        let snapshot = settings.settings
+        guard saved.permits(snapshot.model) else {
+            state.statusText = "Choose a local model or the original cloud model"
+            notify("Retry unavailable", "Choose a local model or the model used for that recording.")
+            return
         }
+        cancelPendingReset()
+        stopIdleTimer()
+        takeID &+= 1
+        startIdleReloadIfNeeded()
+        state.promptingMode = false
+        hotkey.registerCancel()
+        overlay.show(state: state)
+        recognize(saved.take, settingsSnapshot: snapshot, retry: true, stopped: ProcessInfo.processInfo.systemUptime)
+    }
+
+    private func recognize(_ take: RawTake, settingsSnapshot: AppSettings, retry: Bool, stopped: TimeInterval) {
+        stopTime = stopped
+        targetPID = retry ? nil : NSWorkspace.shared.frontmostApplication?.processIdentifier
+        clipboardRevision = NSPasteboard.general.changeCount
+        retrying = retry
+        activeTake = RetryRecording(take: take, model: settingsSnapshot.model)
         state.recordingState = .transcribing
-        state.statusText = "Transcribing…"
+        state.statusText = reloadTask == nil ? "Transcribing…" : "Loading model…"
         state.audioLevel = 0   // freeze the meter; we're no longer capturing
         // ESC stays armed through transcription and Prompting: it discards the output.
 
         let id = takeID
-        let settingsSnapshot = settings.settings
         let transcription = self.transcription
         let promptRefiner = self.promptRefiner
         let promptMode = state.promptingMode   // captured for THIS take
         let reload = reloadTask
+        // A task group has to await its cancelled children. Keep a separate UI
+        // deadline so a tardy native call or model load cannot hold the pill open.
+        let budget = settingsSnapshot.model.isCloud
+            ? 2 * Constants.cloudTranscriptionTimeout : Constants.transcriptionTimeout
+        deadline = Task { @MainActor [weak self] in
+            do { try await Task.sleep(nanoseconds: UInt64(budget * 1_000_000_000)) }
+            catch { return }
+            guard let self, self.takeID == id, !Task.isCancelled else { return }
+            self.transcribeTask?.cancel()
+            self.transcription.engine.requestAbort()
+            self.finish(.failure("Recognition timed out"), raw: nil, id: id)
+            self.takeID &+= 1
+        }
         // Resample + trim + whisper all run off the main actor; only finish() hops back.
         transcribeTask = Task.detached(priority: .userInitiated) { [weak self] in
             guard let self else { return }   // rebind: a weak `var` capture is a Swift 6 error in a @Sendable closure
 
             // A muted or disconnected input delivers exact zeros. Don't feed whisper a
             // silent clip (it hallucinates); quiet nonzero audio still goes through.
-            if take.isDigitalSilence {
+            if take.isEmpty || take.isDigitalSilence {
+                await MainActor.run { if self.takeID == id { self.activeTake = nil } }
                 await MainActor.run { self.finish(.failure("No audio detected. Is the mic muted?"), raw: nil, id: id) }
                 return
             }
-            let samples = AudioCaptureService.finalize(take)
+            let samples = AudioCaptureService.finalize(take, trim: !retry)
 
             // The model was evicted while idle: the reload started with the recording.
             if let reload {
                 let ok = await reload.value
                 await MainActor.run {
+                    guard self.takeID == id else { return }
                     self.reloadTask = nil
                     self.unloadedForIdle = !ok
+                    self.state.statusText = "Transcribing…"
                 }
                 guard ok else {
                     await MainActor.run { self.finish(.failure("Model failed to load"), raw: nil, id: id) }
@@ -291,6 +363,12 @@ final class DictationController {
 
             let result = await transcription.transcribe(samples: samples, settings: settingsSnapshot)
             guard !Task.isCancelled else { return }
+            await MainActor.run {
+                guard self.takeID == id else { return }
+                self.deadline?.cancel()
+                self.deadline = nil
+            }
+            guard !Task.isCancelled else { return }
 
             // Prompting: expand the dictation into a structured coding-agent prompt.
             // Fails safe: any miss keeps the raw transcription, never lost.
@@ -298,23 +376,26 @@ final class DictationController {
             var raw: String? = nil
             if promptMode, result.success, !result.text.isEmpty {
                 if promptRefiner.isConfigured {
-                    await MainActor.run { self.state.statusText = "Refining prompt…" }
+                    await MainActor.run { if self.takeID == id { self.state.statusText = "Refining prompt…" } }
                     let refined = await promptRefiner.refine(result.text, primaryModel: settingsSnapshot.promptingModelId)
                     guard !Task.isCancelled else { return }
                     if let refined, !refined.isEmpty {
                         Log.info("Prompt mode: expanded \(result.text.count) → \(refined.count) chars")
-                        finalResult = TranscriptionResult(text: refined, duration: result.duration)
+                        finalResult = TranscriptionResult(text: refined, duration: result.duration,
+                                                          originalRecognition: result.originalRecognition)
                         raw = result.text
                     } else {
                         Log.warning("Prompt refinement returned nothing, using raw transcription")
                         let reason = promptRefiner.lastError ?? "Prompting failed"
                         await MainActor.run {
+                            guard self.takeID == id else { return }
                             self.notify("Prompting fell back to plain text", "\(reason) Your dictation was pasted as spoken.")
                         }
                     }
                 } else {
                     Log.warning("Prompt mode on but no OpenRouter key, skipping refinement")
                     await MainActor.run {
+                        guard self.takeID == id else { return }
                         self.notify("Prompting needs a key",
                                     "Add your OpenRouter API key in Settings to use Prompting.")
                     }
@@ -322,7 +403,17 @@ final class DictationController {
             }
             let toFinish = finalResult   // immutable copies for the @Sendable hop
             let rawForHistory = raw
+            if settingsSnapshot.autoPaste && !retry && finalResult.success {
+                await self.waitForModifiers(id: id)
+            }
             await MainActor.run { self.finish(toFinish, raw: rawForHistory, id: id) }
+        }
+    }
+
+    private func waitForModifiers(id: Int) async {
+        let end = ProcessInfo.processInfo.systemUptime + 0.6
+        while id == takeID && !AutoPasteService.modifiersReleased && ProcessInfo.processInfo.systemUptime < end {
+            do { try await Task.sleep(nanoseconds: 10_000_000) } catch { return }
         }
     }
 
@@ -332,26 +423,47 @@ final class DictationController {
             return
         }
         transcribeTask = nil
+        deadline?.cancel()
+        deadline = nil
+        let recording = activeTake
+        activeTake = nil
+        defer { if loadAfterTake { loadModel() } }
         hotkey.unregisterCancel()
         if result.wasCancelled {
             settle(.cancelled, "Cancelled")
             return
         }
         guard result.success, !result.text.isEmpty else {
+            if let recording { state.retryRecording = recording }
             fail(result.errorMessage ?? "No speech detected")
             return
+        }
+        if retrying { state.retryRecording = nil }
+        if let recording, recording.unusuallyShort(raw ?? result.text) {
+            state.retryRecording = recording
+            notify("Check your transcription", "Very little text for this recording. You can retry it in Talkty.")
         }
         let text = result.text
         state.lastText = text
         let s = settings.settings
-        Log.info("Result: \(text.count) chars in \(String(format: "%.2f", result.duration))s, \"\(Log.preview(text))\"")
+        Log.info("Take #\(id): \(text.count) chars, stop to result \(Int(1000 * (ProcessInfo.processInfo.systemUptime - stopTime)))ms")
 
         var clipboardOK = true
-        if s.copyToClipboard {
+        let changedClipboard = clipboardRevision != NSPasteboard.general.changeCount
+        let sameTarget = AutoPasteService.destinationUnchanged(
+            expectedApp: targetPID, currentApp: NSWorkspace.shared.frontmostApplication?.processIdentifier,
+            expectedRevision: clipboardRevision, currentRevision: NSPasteboard.general.changeCount)
+        if s.copyToClipboard && !changedClipboard {
             clipboardOK = clipboard.setText(text)
             Log.debug("Clipboard set (\(text.count) chars): \(clipboardOK)")
         }
-        if s.autoPaste {
+        if changedClipboard && (s.copyToClipboard || s.autoPaste) {
+            notify("Clipboard changed", "Your newer copy is untouched. The transcription is in History.")
+        } else if s.autoPaste && !retrying && !sameTarget {
+            if !s.copyToClipboard { clipboardOK = clipboard.setText(text) }
+            notify("Paste skipped", "The active app changed. Your text is available in History.")
+        }
+        if s.autoPaste && !retrying && sameTarget {
             // Continuous dictation: separate this take from the previous one. Only the
             // pasted text gets the space; the clipboard keeps the clean transcription.
             let pasteText = continuesPreviousTake ? " " + text : text
@@ -372,23 +484,24 @@ final class DictationController {
                                                        : "Your text is saved in History.")
             }
         }
-        history.add(HistoryEntry(text: text, durationSeconds: result.duration, rawTranscription: raw))
+        history.add(HistoryEntry(text: text, durationSeconds: result.duration, rawTranscription: raw,
+                                 originalRecognition: result.originalRecognition))
         Log.debug("History: entry added")
         NotificationCenter.default.post(name: .talktyHistoryChanged, object: nil)
 
-        if s.copyToClipboard, !clipboardOK {
+        if !clipboardOK {
             // The text is safe in History; say so instead of claiming "Copied".
             fail("Clipboard unavailable, saved to History")
             return
         }
-        settle(.copied, "Copied")
+        settle(.copied, changedClipboard ? "In History" : s.copyToClipboard ? "Copied" : retrying || !s.autoPaste ? "In History" : "Done")
         if s.soundFeedback { Sounds.done() }
         if s.showNotification { notify("Transcribed", text) }
     }
 
     /// A take that produced nothing usable. The pill shows the reason a bit longer.
     private func fail(_ message: String) {
-        Log.info("Result: none, \(message)")
+        Log.info("Take #\(takeID): no usable result")
         state.recordingState = .failed
         state.statusText = message
         if settings.settings.soundFeedback { Sounds.cancel() }
@@ -411,12 +524,16 @@ final class DictationController {
             Log.info("✕ Dictation cancelled (ESC)")
             stopTimer()
             audio.cancel()
-            if settings.settings.duckVolumeWhileRecording {
+            if recordingSettings?.duckVolumeWhileRecording == true {
                 ducking.restore()
             }
+            recordingSettings = nil
         case .transcribing:
             Log.info("✕ Transcription cancelled (ESC), output discarded")
             takeID &+= 1
+            deadline?.cancel()
+            deadline = nil
+            activeTake = nil
             transcribeTask?.cancel()
             transcribeTask = nil
             transcription.engine.requestAbort()
@@ -426,6 +543,7 @@ final class DictationController {
         hotkey.unregisterCancel()
         if settings.settings.soundFeedback { Sounds.cancel() }
         settle(.cancelled, "Cancelled")
+        if loadAfterTake { loadModel() }
     }
 
     // MARK: Timer + reset

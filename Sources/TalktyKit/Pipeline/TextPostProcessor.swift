@@ -36,10 +36,22 @@ public enum TextPostProcessor {
     private static let falseSentenceBreak = try! NSRegularExpression(
         pattern: #"(?<!\.)(?<!\be\.g)(?<!\bi\.e)(?<!\betc)(?<!\bvs)(?<!\bcf)(?<!\bapprox)(?<!\bincl)\.(\s+)([a-z])"#)
     /// Leading/trailing ellipsis Whisper adds to continued segments.
-    private static let segmentEllipsis = try! NSRegularExpression(pattern: #"^\s*\.{2,}\s*|\s*\.{2,}\s*$"#)
+    private static let segmentEllipsis = try! NSRegularExpression(pattern: #"^\s*\.{3,}\s*|\s*\.{3,}\s*$"#)
     private static let multipleSpaces = try! NSRegularExpression(pattern: #"  +"#)
     /// Exactly two periods, not part of a "..." ellipsis (both sides guarded).
-    private static let doublePeriod = try! NSRegularExpression(pattern: #"(?<!\.)\.{2}(?!\.)"#)
+    private static let doublePeriod = try! NSRegularExpression(pattern: #"(?<=\w)\.{2}(?=\s|$)"#)
+
+    // Punctuation and whitespace are significant in terminal input and paths.
+    private static let literal = try! NSRegularExpression(
+        pattern: #"(?:^|\s)(?:(?:https?|file)://|(?:[A-Za-z]:|\.{1,2}|~)?[/\\]\S|[\w.-]+[/\\][\w.-]+|--?[\w-]+(?:\s|=|$)|\w[\w.-]*\.[a-z0-9]{1,10}(?=\s|$)|[cf]#|c\+\+)|^\s*(?:git|cd|ls|pwd|npm|npx|pnpm|yarn|dotnet|cargo|python|pip|docker|kubectl|curl|node|mkdir|grep|rg|ssh|sudo|go test|brew|swift build|swift test|xcodebuild)(?:\s|$)"#,
+        options: [.caseInsensitive])
+    private static let literalCue = try! NSRegularExpression(
+        pattern: #"\b(?:subtitles?|captions?|literally|literal|closing line|quote|phrase|include the words|write the words)\b"#,
+        options: [.caseInsensitive])
+
+    private static func isLiteral(_ text: String) -> Bool {
+        text.contains("\u{60}") || literal.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)) != nil
+    }
 
     /// Compiled vocabulary patterns, keyed by the raw replacement key. The patterns
     /// are static for the life of a settings object, recompiling ~40 ICU regexes on
@@ -52,8 +64,18 @@ public enum TextPostProcessor {
     /// Run the complete post-processing chain.
     public static func process(segments: [String],
                                replacements: [String: String] = [:]) -> String {
-        var text = joinSegments(segments)
-        text = stripHallucinations(text)
+        processJoined(joinSegments(segments), replacements: replacements)
+    }
+
+    static func processJoined(_ joined: String, replacements: [String: String]) -> String {
+        if isLiteral(joined) { return joined }
+        let range = NSRange(joined.startIndex..., in: joined)
+        let quoted = literalCue.firstMatch(in: joined, range: range) != nil
+        var text = quoted ? joined : stripHallucinations(joined)
+        // A whole closing can be a deliberate dictation. Keep the low-level
+        // classifier conservative, but don't discard the user's only sentence.
+        if text.isEmpty, let match = endOfTranscriptHallucination.firstMatch(in: joined, range: range),
+           match.range == range { text = joined }
         if !replacements.isEmpty { text = applyReplacements(text, replacements) }
         text = cleanupPunctuation(text)
         return text
@@ -69,7 +91,7 @@ public enum TextPostProcessor {
 
         var result = ""
         for raw in segments {
-            let segment = replace(segmentEllipsis, in: raw, with: "")
+            let segment = (isLiteral(raw) ? raw : replace(segmentEllipsis, in: raw, with: ""))
                 .trimmingCharacters(in: .whitespacesAndNewlines)
             if segment.isEmpty { continue }
 
@@ -81,7 +103,7 @@ public enum TextPostProcessor {
             if isSentenceEnd(lastChar) && firstChar.isUppercase {
                 // Real sentence break: keep it.
                 result += " " + segment
-            } else if isSentenceEnd(lastChar) && firstChar.isLowercase {
+            } else if isSentenceEnd(lastChar) && firstChar.isLowercase && !isLiteral(result) && !isLiteral(segment) {
                 // False break from a pause: drop the terminal punctuation and merge.
                 result.removeLast()
                 while result.last == " " { result.removeLast() }
@@ -97,6 +119,7 @@ public enum TextPostProcessor {
     /// Cleans up punctuation artifacts: merges remaining false breaks, removes double
     /// periods, normalizes spacing, ensures terminal punctuation.
     public static func cleanupPunctuation(_ text: String) -> String {
+        if isLiteral(text) { return text.trimmingCharacters(in: .whitespacesAndNewlines) }
         if text.trimmingCharacters(in: .whitespaces).isEmpty { return text }
         var result = replace(falseSentenceBreak, in: text, with: " $2")
         result = replace(doublePeriod, in: result, with: ".")

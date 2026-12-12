@@ -2,12 +2,16 @@ name: CI
 
 on:
   push:
-    branches: [main]
+    branches: [main, 'verify/**']
   pull_request:
+
+permissions:
+  contents: read
 
 jobs:
   build-test:
-    runs-on: macos-14            # Apple Silicon
+    runs-on: macos-15            # Apple Silicon
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v6
 
@@ -28,3 +32,37 @@ jobs:
 
       - name: Test
         run: .build/debug/TalktyTests
+
+      - name: Exercise local recognition on a known recording
+        if: startsWith(github.ref, 'refs/heads/verify/')
+        run: |
+          curl --fail --location --silent --show-error -o "$RUNNER_TEMP/tiny.en.bin" \
+            https://huggingface.co/ggerganov/whisper.cpp/resolve/5359861c739e955e79d9a303bcbc70fb988958b1/ggml-tiny.en.bin
+          echo "921e4cf8686fdd993dcd081a5da5b6c365bfde1162e72b08d75ac75289920b1f  $RUNNER_TEMP/tiny.en.bin" | shasum -a 256 -c -
+          .build/debug/smoke "$RUNNER_TEMP/tiny.en.bin" Vendor/whisper.cpp/samples/jfk.wav en | tee "$RUNNER_TEMP/result.txt"
+          grep -iq 'your country' "$RUNNER_TEMP/result.txt"
+
+      - name: Package a test build without publishing a release
+        if: startsWith(github.ref, 'refs/heads/verify/')
+        env:
+          TALKTY_VERSION: '1.5.1'
+        run: |
+          Scripts/make_app.sh release
+          codesign --verify --deep --strict dist/Talkty.app
+          dist/Talkty.app/Contents/MacOS/Talkty --render dist/previews
+          test -s dist/previews/retry.png
+          Scripts/make_dmg.sh release --no-build
+          hdiutil verify dist/Talkty-1.5.1.dmg
+          cd dist
+          shasum -a 256 Talkty-1.5.1.dmg > Talkty-1.5.1.sha256
+
+      - uses: actions/upload-artifact@v4
+        if: startsWith(github.ref, 'refs/heads/verify/')
+        with:
+          name: Talkty-mac-verification
+          path: |
+            dist/Talkty-*.dmg
+            dist/Talkty-*.sha256
+            dist/previews/*.png
+          if-no-files-found: error
+          retention-days: 14

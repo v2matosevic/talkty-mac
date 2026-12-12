@@ -309,6 +309,59 @@ check(!ModelCatalog.spec(for: "small.en").multilingual, "small.en is English-onl
 eq(Languages.resolve(requested: "auto", model: ModelCatalog.spec(for: "tiny.en")), "en", "auto→en on English model")
 eq(Languages.resolve(requested: "hr", model: ModelCatalog.spec(for: "large-v3-turbo")), "hr", "hr stays on multilingual")
 
+// Literal output, suppression and recovery at the actual delivery boundary.
+for literal in ["cd ..", "Use ../src/app.ts", "git status", "ls -la", "brew update",
+                "https://example.test/a", "C#", "Please subscribe.", "Thanks for watching.",
+                "Keep [music] in the subtitles.", "Use this closing line. Thanks for watching."] {
+    eq(TextPostProcessor.process(segments: [literal]), literal, "verbatim: \(literal)")
+}
+eq(TextPostProcessor.process(segments: ["cd ..", "then exit"]), "cd .. then exit", "segment join keeps parent path")
+eq(TextPostProcessor.process(segments: ["[MUSIC]"]), "", "non-speech still suppressed")
+do {
+    let original = "Fix this. Thanks for watching."
+    let text = TextPostProcessor.process(segments: [original])
+    let output = TranscriptionService.recognition(text: text, original: original, duration: 0.5)
+    eq(output.text, "Fix this.", "trailing artifact filtered")
+    let entry = HistoryEntry(text: "Generated prompt", durationSeconds: 0.5,
+                             rawTranscription: text, originalRecognition: output.originalRecognition)
+    let back = try JSONDecoder().decode(HistoryEntry.self, from: JSONEncoder().encode(entry))
+    eq(back.originalRecognition, original, "preserve pre-cleanup wording")
+    eq(back.rawTranscription, text, "prompt input remains separate")
+    check(TranscriptionService.recognition(text: "Hello.", original: "Hello", duration: 0).originalRecognition == nil,
+          "avoid duplicate original for a terminal period")
+    var config = AppSettings()
+    config.customVocabulary = []
+    config.textReplacements = [:]
+    config.fillDefaultsIfNeeded()
+    check(config.customVocabulary == [] && config.textReplacements == [:], "explicit empty rules stay empty")
+    let words = TranscriptionService.prioritizedTerms(DefaultVocabulary.codingTerms + ["QuillForge", " quillforge "])
+    eq(words.first, "QuillForge", "saved addition reaches the front")
+    eq(words.filter { $0.lowercased() == "quillforge" }.count, 1, "deduplicated custom spelling")
+}
+do {
+    let local = ModelCatalog.spec(for: "large-v3-turbo")
+    let cloud = ModelCatalog.spec(for: "cloud-gpt4o-transcribe")
+    let samples = [Float](repeating: 0, count: 16000) + [Float](repeating: 0.1, count: 240000)
+    let take = RawTake(samples: samples, sampleRate: 16000)
+    let retry = RetryRecording(take: take, model: local)
+    check(retry.permits(local) && !retry.permits(cloud), "offline retry cannot upload")
+    let remote = RetryRecording(take: take, model: cloud)
+    check(remote.permits(cloud) && remote.permits(local), "retry same cloud or move offline")
+    check(!remote.permits(ModelCatalog.spec(for: "cloud-whisper-large-v3")), "no provider switch on retry")
+    check(retry.unusuallyShort("Thank you."), "short result on long take")
+    check(!retry.unusuallyShort("This is an ordinary result."), "normal length stays normal")
+    eq(AudioCaptureService.finalize(take, trim: false).count, samples.count, "retry keeps original edges")
+    check(AudioCaptureService.finalize(take).count < samples.count, "normal take still trims")
+}
+check(AutoPasteService.destinationUnchanged(expectedApp: 10, currentApp: 10, expectedRevision: 3, currentRevision: 3),
+      "unchanged paste target")
+check(!AutoPasteService.destinationUnchanged(expectedApp: 10, currentApp: 20, expectedRevision: 3, currentRevision: 3),
+      "changed app blocks paste")
+check(!AutoPasteService.destinationUnchanged(expectedApp: 10, currentApp: 10, expectedRevision: 3, currentRevision: 4),
+      "new clipboard blocks paste")
+check(!AutoPasteService.destinationUnchanged(expectedApp: nil, currentApp: nil, expectedRevision: 3, currentRevision: 3),
+      "unknown app blocks paste")
+
 // MARK: Report
 print("\n\(passed) passed, \(failures) failed")
 exit(failures == 0 ? 0 : 1)

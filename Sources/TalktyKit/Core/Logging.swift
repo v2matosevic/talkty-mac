@@ -62,12 +62,6 @@ public final class Log: @unchecked Sendable {
         write(.error, "CRASH: \(error)")
     }
 
-    /// Collapse whitespace and truncate for a one-line log preview of free text.
-    public static func preview(_ s: String, _ max: Int = 120) -> String {
-        let flat = s.split(whereSeparator: \.isNewline).joined(separator: " ")
-        return flat.count > max ? String(flat.prefix(max)) + "…" : flat
-    }
-
     /// Debug lines are gated in release builds — each one otherwise costs string
     /// interpolation, a timestamp format, a queue dispatch, and an os_log call.
     /// Re-enable on an installed app (takes effect at next launch):

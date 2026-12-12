@@ -63,12 +63,13 @@ public final class TranscriptionService: @unchecked Sendable {   // engine is NS
             let segments = try engine.transcribeSegments(samples: samples, language: language,
                                                          initialPrompt: prompt, audioCtx: audioCtx,
                                                          beamSize: beamSize)
-            let text = TextPostProcessor.process(segments: segments, replacements: replacements)
+            let original = TextPostProcessor.joinSegments(segments)
+            let text = TextPostProcessor.processJoined(original, replacements: replacements)
             let dur = -t0.timeIntervalSinceNow
             let rtf = dur / max(Double(samples.count) / Constants.sampleRate, 0.001)
             Log.info("Transcribed \(samples.count) samples in \(String(format: "%.2f", dur))s (RTF \(String(format: "%.2f", rtf)))"
                 + (beamSize > 1 ? " beam=\(beamSize)" : ""))
-            return TranscriptionResult(text: text, duration: dur)
+            return Self.recognition(text: text, original: original, duration: dur)
         } catch WhisperEngine.EngineError.cancelled {
             return .cancelled
         } catch {
@@ -116,7 +117,12 @@ public final class TranscriptionService: @unchecked Sendable {   // engine is NS
         guard result.success else { return result }
 
         let cleaned = TextPostProcessor.process(segments: [result.text], replacements: Self.replacements(settings))
-        return TranscriptionResult(text: cleaned, duration: result.duration)
+        return Self.recognition(text: cleaned, original: result.text, duration: result.duration)
+    }
+
+    static func recognition(text: String, original: String, duration: TimeInterval) -> TranscriptionResult {
+        let changed = text != original && text != original + "."
+        return TranscriptionResult(text: text, duration: duration, originalRecognition: changed ? original : nil)
     }
 
     private static func replacements(_ settings: AppSettings) -> [String: String] {
@@ -159,7 +165,7 @@ public final class TranscriptionService: @unchecked Sendable {   // engine is NS
         guard lang == "en" else { return nil }
         let terms = settings.customVocabulary ?? DefaultVocabulary.codingTerms
         if terms.isEmpty { return DefaultVocabulary.promptContext }
-        var kept = Array(terms.prefix(80))
+        var kept = Array(Self.prioritizedTerms(terms).prefix(80))
         var prompt = Self.assemblePrompt(terms: kept)
         var tokens = engine.tokenCount(prompt)
         // Binary-search the cut, then step back; tokenize is microseconds so this is cheap.
@@ -179,6 +185,21 @@ public final class TranscriptionService: @unchecked Sendable {   // engine is NS
             Log.debug("Vocabulary prompt trimmed to \(kept.count)/\(terms.count) terms (\(tokens) tokens)")
         }
         return prompt
+    }
+
+    // User additions are usually appended after the defaults. Apply the limit
+    // after giving those spellings priority, keeping order within each group.
+    static func prioritizedTerms(_ terms: [String]) -> [String] {
+        let defaults = Set(DefaultVocabulary.codingTerms.map { $0.lowercased() })
+        var seen = Set<String>()
+        var personal: [String] = [], preset: [String] = []
+        for value in terms {
+            let term = value.trimmingCharacters(in: .whitespacesAndNewlines)
+            let key = term.lowercased()
+            guard !term.isEmpty, seen.insert(key).inserted else { continue }
+            if defaults.contains(key) { preset.append(term) } else { personal.append(term) }
+        }
+        return personal + preset
     }
 
     public static func assemblePrompt(terms: [String]) -> String {

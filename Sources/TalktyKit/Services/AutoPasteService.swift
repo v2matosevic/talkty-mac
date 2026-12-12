@@ -40,15 +40,23 @@ public final class AutoPasteService: @unchecked Sendable {   // main-thread conf
 
     public var hasAccessibility: Bool { AXIsProcessTrusted() }
 
+    public static func destinationUnchanged(expectedApp: pid_t?, currentApp: pid_t?,
+                                            expectedRevision: Int, currentRevision: Int) -> Bool {
+        expectedApp != nil && expectedApp == currentApp && expectedRevision == currentRevision
+    }
+
+    public static var modifiersReleased: Bool {
+        NSEvent.modifierFlags.intersection([.command, .option, .control, .shift]).isEmpty
+    }
+
     /// Wait until the user releases the hotkey's modifiers, so a still-held key
     /// (e.g. the Option from ⌥Q) doesn't turn ⌘V into ⌥⌘V or alter typed characters.
     /// Polls up to `timeout`; returns false if modifiers were still down when it expired.
     @discardableResult
     public func waitForModifiersRelease(timeout: TimeInterval = 0.6) -> Bool {
         let deadline = Date().addingTimeInterval(timeout)
-        let watched: NSEvent.ModifierFlags = [.command, .option, .control, .shift]
         while Date() < deadline {
-            if NSEvent.modifierFlags.intersection(watched).isEmpty { return true }
+            if Self.modifiersReleased { return true }
             Thread.sleep(forTimeInterval: 0.01)
         }
         return false
@@ -77,15 +85,14 @@ public final class AutoPasteService: @unchecked Sendable {   // main-thread conf
 
     private func pasteText(_ text: String, keepOnClipboard: String?) -> Result {
         flushPendingRestore()
+        guard Self.modifiersReleased else { return .failed }
         // Snapshot BEFORE we write, and only when we're expected to give the clipboard back.
         let snapshot: PasteboardSnapshot? = keepOnClipboard == nil ? PasteboardSnapshot(clipboard.snapshotItems()) : nil
         guard clipboard.setText(text) else {
             Log.error("Auto-paste: couldn't write the pasteboard")
             return .failed
         }
-        if !waitForModifiersRelease() {
-            Log.warning("Auto-paste: hotkey modifiers still held — pasting anyway")
-        }
+        let revision = NSPasteboard.general.changeCount
         guard postCommandV() else {
             Log.error("Auto-paste: failed to create ⌘V events")
             return .failed
@@ -98,7 +105,7 @@ public final class AutoPasteService: @unchecked Sendable {   // main-thread conf
             self.pendingRestore = nil
             // Only touch the clipboard if it still holds OUR paste text. If the user (or
             // anything else) copied something newer in the meantime, leave it alone.
-            guard self.clipboard.getText() == text else {
+            guard NSPasteboard.general.changeCount == revision, self.clipboard.getText() == text else {
                 Log.debug("Auto-paste: clipboard changed since paste, leaving it")
                 return
             }
@@ -161,9 +168,7 @@ public final class AutoPasteService: @unchecked Sendable {   // main-thread conf
             Log.warning("Auto-paste skipped: Accessibility permission not granted")
             return .needsPermission
         }
-        if !waitForModifiersRelease() {
-            Log.warning("Auto-paste: hotkey modifiers still held — inserting anyway")
-        }
+        guard Self.modifiersReleased else { return .failed }
         let src = CGEventSource(stateID: .combinedSessionState)
         let flat = text.replacingOccurrences(of: "\r\n", with: " ")
             .replacingOccurrences(of: "\n", with: " ")

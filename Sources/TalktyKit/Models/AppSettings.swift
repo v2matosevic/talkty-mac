@@ -82,12 +82,12 @@ public struct AppSettings: Codable, Equatable, Sendable {
         hints = try c.decodeIfPresent(UserHints.self, forKey: .hints) ?? d.hints
     }
 
-    /// Populate vocabulary/replacements from defaults when empty (first run).
+    /// Seed absent fields only. An explicit empty list is a saved user choice.
     public mutating func fillDefaultsIfNeeded() {
-        if customVocabulary == nil || customVocabulary?.isEmpty == true {
+        if customVocabulary == nil {
             customVocabulary = DefaultVocabulary.codingTerms
         }
-        if textReplacements == nil || textReplacements?.isEmpty == true {
+        if textReplacements == nil {
             textReplacements = DefaultVocabulary.defaultReplacements
         }
     }

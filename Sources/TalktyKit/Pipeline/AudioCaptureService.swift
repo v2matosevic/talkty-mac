@@ -9,6 +9,10 @@ import Accelerate
 public struct RawTake: Sendable {
     public let samples: [Float]
     public let sampleRate: Double
+    public init(samples: [Float], sampleRate: Double) {
+        self.samples = samples
+        self.sampleRate = sampleRate
+    }
     public var isEmpty: Bool { samples.isEmpty }
 
     /// Every sample is exactly zero: a muted or disconnected input, not a quiet room.
@@ -67,7 +71,15 @@ public final class AudioCaptureService: @unchecked Sendable {
             self?.consume(buffer, generation: gen)
         }
         engine.prepare()
-        try engine.start()
+        do {
+            try engine.start()
+        } catch {
+            // A failed start must not leave a tap installed for the next attempt.
+            input.removeTap(onBus: 0)
+            engine.stop()
+            lock.lock(); generation &+= 1; hwSamples = []; lock.unlock()
+            throw error
+        }
         isRecording = true
         Log.info("Recording started @ \(Int(hwSampleRate)) Hz, \(format.channelCount)ch")
     }
@@ -94,14 +106,14 @@ public final class AudioCaptureService: @unchecked Sendable {
     /// over the whole take — call off the main thread. Gain runs BEFORE the trim so the
     /// fixed RMS threshold sees normalized audio — a quiet mic otherwise gets real
     /// speech trimmed away as "silence".
-    public static func finalize(_ take: RawTake) -> [Float] {
+    public static func finalize(_ take: RawTake, trim: Bool = true) -> [Float] {
         let resampled = resampleTo16k(take.samples, from: take.sampleRate)
         var gain: Float = 1
         var leveled = resampled
         if !UserDefaults.standard.bool(forKey: "disableAutoGain") {
             (leveled, gain) = autoGain(resampled)
         }
-        let trimmed = trimSilence(leveled)
+        let trimmed = trim ? trimSilence(leveled) : leveled
         Log.info("Take finalized: \(trimmed.count) samples (\(String(format: "%.2f", Double(trimmed.count)/16000))s"
             + (gain > 1 ? String(format: ", gain %.1f×)", gain) : ")"))
         return trimmed

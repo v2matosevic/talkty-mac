@@ -30,12 +30,16 @@ final class MainViewModel: ObservableObject {
         let q = searchText.trimmingCharacters(in: .whitespaces)
         return q.isEmpty ? history : history.filter {
             $0.text.localizedCaseInsensitiveContains(q) || ($0.rawTranscription?.localizedCaseInsensitiveContains(q) ?? false)
+                || ($0.originalRecognition?.localizedCaseInsensitiveContains(q) ?? false)
         }
     }
 
     /// Copy the entry's text (the generated prompt for a Prompting take). Only a
     /// successful pasteboard write shows the "Copied" flash.
     func copy(_ entry: HistoryEntry) { copy(entry.text, id: entry.id) }
+    func copyOriginal(_ entry: HistoryEntry) {
+        if let original = entry.originalRecognition { copy(original, id: entry.id) }
+    }
     /// Copy the words as spoken (Prompting takes only).
     func copyRaw(_ entry: HistoryEntry) {
         guard let raw = entry.rawTranscription else { return }
@@ -112,6 +116,25 @@ struct MainView: View {
             titleBar
             if let update = state.updateAvailable { updateBanner(update) }
             recordArea
+            if let retry = state.retryRecording {
+                HStack(spacing: 10) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Recording · \(Int(retry.seconds))s").font(.system(size: 12, weight: .medium))
+                            .foregroundStyle(Theme.textPrimary)
+                        Text("In memory until quit or replaced").font(.system(size: 10))
+                            .foregroundStyle(Theme.textMuted)
+                    }
+                    Spacer(minLength: 0)
+                    Button("Discard") { state.retryRecording = nil }
+                        .buttonStyle(.plain).foregroundStyle(Theme.textMuted)
+                    Button("Retry") { state.onRetry?() }
+                        .buttonStyle(.bordered).help("Retry without auto-paste. Cloud retries may cost money.")
+                }
+                .disabled(!state.canRetry)
+                .font(.system(size: 11)).padding(.horizontal, 12).padding(.vertical, 8)
+                .background(Theme.card, in: RoundedRectangle(cornerRadius: 8))
+                .padding(.horizontal, 16).padding(.bottom, 10)
+            }
             Divider().background(Theme.border)
             historyArea
         }
@@ -193,6 +216,7 @@ struct MainView: View {
                             HistoryRow(entry: entry, copied: vm.copiedId == entry.id,
                                        onCopy: { vm.copy(entry) },
                                        onCopyRaw: { vm.copyRaw(entry) },
+                                       onCopyOriginal: { vm.copyOriginal(entry) },
                                        onDelete: { vm.delete(entry) })
                         }
                     }
@@ -239,6 +263,7 @@ private struct HistoryRow: View {
     let copied: Bool
     let onCopy: () -> Void
     let onCopyRaw: () -> Void
+    let onCopyOriginal: () -> Void
     let onDelete: () -> Void
     @State private var hovering = false
 
@@ -271,6 +296,12 @@ private struct HistoryRow: View {
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .contentShape(Rectangle())
                 }.buttonStyle(.plain).help("Copy the words as spoken")
+            }
+            if let original = entry.originalRecognition {
+                Button(action: onCopyOriginal) {
+                    Text("Copy original · \(original)").font(.system(size: 11)).foregroundStyle(Theme.purpleAlt)
+                        .lineLimit(1).truncationMode(.tail)
+                }.buttonStyle(.plain).help("Copy the recognizer output before cleanup")
             }
         }
         .padding(.horizontal, 20).padding(.vertical, 9)

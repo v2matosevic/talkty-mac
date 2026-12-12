@@ -43,6 +43,13 @@ enum PreviewRenderer {
         render(MainView(state: mainState, vm: mainVM, onToggle: {}, onSettings: {}),
                size: CGSize(width: 380, height: 460), name: "main", dir: dir)
 
+        mainState.updateAvailable = nil
+        mainState.retryRecording = RetryRecording(take: RawTake(samples: Array(repeating: 0.1, count: 320000), sampleRate: 16000),
+                                                  model: ModelCatalog.spec(for: "large-v3-turbo"))
+        mainVM.history[0].originalRecognition = "Let me re-factor the authentication middleware."
+        render(MainView(state: mainState, vm: mainVM, onToggle: {}, onSettings: {}),
+               size: CGSize(width: 380, height: 460), name: "retry", dir: dir)
+
         render(OnboardingView(hotkey: "⌥Q", onOpenSettings: {}, onGetStarted: {}),
                size: CGSize(width: 500, height: 420), name: "onboarding", dir: dir)
         render(AboutView(version: "1.0.0"),

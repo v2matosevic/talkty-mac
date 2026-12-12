@@ -20,6 +20,11 @@ final class AppState: ObservableObject {
     @Published var audioLevel: Float = 0
     @Published var elapsed: TimeInterval = 0
     @Published var lastText: String = ""
+    @Published var retryRecording: RetryRecording?
+    var onRetry: (() -> Void)?
+    var canRetry: Bool {
+        modelLoaded && recordingState != .listening && recordingState != .transcribing && recordingState != .loadingModel
+    }
     @Published var modelLoaded = false
     @Published var statusText = "Ready"
     @Published var updateAvailable: UpdateInfo? = nil
