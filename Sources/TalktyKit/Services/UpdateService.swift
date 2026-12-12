@@ -1,6 +1,6 @@
 import Foundation
 
-public struct UpdateInfo: Equatable {
+public struct UpdateInfo: Equatable, Sendable {
     public let latestVersion: String
     public let downloadURL: String
     public let releaseNotes: String

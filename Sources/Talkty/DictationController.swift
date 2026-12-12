@@ -40,6 +40,7 @@ final class DictationController {
     private var activeTake: RetryRecording?
     private var retrying = false
     private var recordingSettings: AppSettings?
+    private var deliverySettings: AppSettings?
     private var targetPID: pid_t?
     private var clipboardRevision = 0
     private var stopTime: TimeInterval = 0
@@ -308,6 +309,7 @@ final class DictationController {
         targetPID = retry ? nil : NSWorkspace.shared.frontmostApplication?.processIdentifier
         clipboardRevision = NSPasteboard.general.changeCount
         retrying = retry
+        deliverySettings = settingsSnapshot
         activeTake = RetryRecording(take: take, model: settingsSnapshot.model)
         state.recordingState = .transcribing
         state.statusText = reloadTask == nil ? "Transcribing…" : "Loading model…"
@@ -427,6 +429,8 @@ final class DictationController {
         deadline = nil
         let recording = activeTake
         activeTake = nil
+        let s = deliverySettings ?? settings.settings
+        deliverySettings = nil
         defer { if loadAfterTake { loadModel() } }
         hotkey.unregisterCancel()
         if result.wasCancelled {
@@ -445,7 +449,6 @@ final class DictationController {
         }
         let text = result.text
         state.lastText = text
-        let s = settings.settings
         Log.info("Take #\(id): \(text.count) chars, stop to result \(Int(1000 * (ProcessInfo.processInfo.systemUptime - stopTime)))ms")
 
         var clipboardOK = true
@@ -453,7 +456,11 @@ final class DictationController {
         let sameTarget = AutoPasteService.destinationUnchanged(
             expectedApp: targetPID, currentApp: NSWorkspace.shared.frontmostApplication?.processIdentifier,
             expectedRevision: clipboardRevision, currentRevision: NSPasteboard.general.changeCount)
-        if s.copyToClipboard && !changedClipboard {
+        let willInsert = s.autoPaste && !retrying && sameTarget
+        // The standard paste path owns the write. Avoid clearing the board
+        // twice and preserve the original items until the destination is known.
+        let pasteWrites = willInsert && AutoPasteService.method == .paste
+        if s.copyToClipboard && !changedClipboard && !pasteWrites {
             clipboardOK = clipboard.setText(text)
             Log.debug("Clipboard set (\(text.count) chars): \(clipboardOK)")
         }
@@ -463,7 +470,7 @@ final class DictationController {
             if !s.copyToClipboard { clipboardOK = clipboard.setText(text) }
             notify("Paste skipped", "The active app changed. Your text is available in History.")
         }
-        if s.autoPaste && !retrying && sameTarget {
+        if willInsert {
             // Continuous dictation: separate this take from the previous one. Only the
             // pasted text gets the space; the clipboard keeps the clean transcription.
             let pasteText = continuesPreviousTake ? " " + text : text
@@ -474,11 +481,11 @@ final class DictationController {
                 Log.info("Auto-paste: inserted \(pasteText.count) chars at cursor"
                     + (continuesPreviousTake ? " (continuation)" : ""))
             case .needsPermission:
-                if !s.copyToClipboard { clipboardOK = clipboard.setText(text) }   // fallback so ⌘V works
+                if !s.copyToClipboard || pasteWrites { clipboardOK = clipboard.setText(text) }
                 Log.warning("Auto-paste: needs Accessibility, text on clipboard (⌘V to paste)")
                 remindAccessibilityOnce()
             case .failed:
-                if !s.copyToClipboard { clipboardOK = clipboard.setText(text) }
+                if !s.copyToClipboard || pasteWrites { clipboardOK = clipboard.setText(text) }
                 Log.error("Auto-paste: insert failed, text on clipboard")
                 notify("Auto-paste failed", clipboardOK ? "Your text is on the clipboard. Press ⌘V to paste."
                                                        : "Your text is saved in History.")
@@ -494,7 +501,9 @@ final class DictationController {
             fail("Clipboard unavailable, saved to History")
             return
         }
-        settle(.copied, changedClipboard ? "In History" : s.copyToClipboard ? "Copied" : retrying || !s.autoPaste ? "In History" : "Done")
+        let delivered = changedClipboard || (!s.copyToClipboard && !willInsert) ? "In History"
+            : s.copyToClipboard ? "Copied" : "Done"
+        settle(.copied, delivered)
         if s.soundFeedback { Sounds.done() }
         if s.showNotification { notify("Transcribed", text) }
     }
@@ -534,6 +543,7 @@ final class DictationController {
             deadline?.cancel()
             deadline = nil
             activeTake = nil
+            deliverySettings = nil
             transcribeTask?.cancel()
             transcribeTask = nil
             transcription.engine.requestAbort()

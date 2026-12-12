@@ -63,6 +63,8 @@ enum PreviewRenderer {
     private static func overlay(_ rs: RecordingState, level: Float, elapsed: TimeInterval) -> some View {
         let s = AppState()
         s.recordingState = rs; s.audioLevel = level; s.elapsed = elapsed
+        if rs == .transcribing { s.statusText = "Transcribing…" }
+        if rs == .copied { s.statusText = "Copied" }
         return ZStack { Color(hex: 0x2A2A30); OverlayView(state: s) }
     }
 

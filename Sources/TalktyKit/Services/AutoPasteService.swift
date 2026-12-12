@@ -49,19 +49,6 @@ public final class AutoPasteService: @unchecked Sendable {   // main-thread conf
         NSEvent.modifierFlags.intersection([.command, .option, .control, .shift]).isEmpty
     }
 
-    /// Wait until the user releases the hotkey's modifiers, so a still-held key
-    /// (e.g. the Option from ⌥Q) doesn't turn ⌘V into ⌥⌘V or alter typed characters.
-    /// Polls up to `timeout`; returns false if modifiers were still down when it expired.
-    @discardableResult
-    public func waitForModifiersRelease(timeout: TimeInterval = 0.6) -> Bool {
-        let deadline = Date().addingTimeInterval(timeout)
-        while Date() < deadline {
-            if Self.modifiersReleased { return true }
-            Thread.sleep(forTimeInterval: 0.01)
-        }
-        return false
-    }
-
     /// Insert `text` at the cursor in the frontmost app.
     ///
     /// `keepOnClipboard` is what the clipboard should hold once the insert has settled:

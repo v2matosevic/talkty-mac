@@ -36,13 +36,13 @@ struct OverlayView: View {
                 .strokeBorder(Color.white.opacity(0.12), lineWidth: 1)
         )
         .fixedSize()
-        .help(state.recordingState == .listening ? "Esc cancels" : "")
+        .help(state.recordingState == .listening || state.recordingState == .transcribing ? "Esc cancels" : "")
     }
 
     private var label: String {
         switch state.recordingState {
-        case .transcribing: return state.promptingMode ? "Prompting…" : "···"
-        case .copied: return "Copied"
+        case .transcribing: return state.statusText == "Refining prompt…" ? "Prompting…" : state.statusText
+        case .copied: return state.statusText
         case .cancelled: return "Cancelled"
         case .failed: return state.statusText
         default: return state.elapsedDisplay
@@ -68,7 +68,7 @@ private struct PromptToggle: View {
 
     /// Only meaningful while a take is in progress (you arm it before stopping).
     private var togglable: Bool {
-        state.recordingState == .listening || state.recordingState == .transcribing
+        state.recordingState == .listening
     }
     private var revealed: Bool { togglable && (state.overlayHovering || state.promptingMode) }
 

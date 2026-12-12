@@ -46,9 +46,9 @@ final class SettingsViewModel: ObservableObject {
     init(store: SettingsStore, onApply: @escaping () -> Void) {
         self.store = store
         self.onApply = onApply
-        let s = store.settings
+        var s = store.settings
+        if s.autoDetectLanguage { s.language = "auto" }
         self.draft = s
-        if s.autoDetectLanguage { self.draft.language = "auto" }
         self.vocabularyText = (s.customVocabulary ?? DefaultVocabulary.codingTerms).joined(separator: ", ")
         self.replacementsText = ReplacementRules.format(s.textReplacements ?? DefaultVocabulary.defaultReplacements)
         self.inputDevices = AudioDevices.inputDevices()

@@ -223,11 +223,16 @@ struct SettingsSections: View {
             SectionLabel(text: "Language")
             Card {
                 VStack(alignment: .leading, spacing: 8) {
-                    Picker("", selection: $vm.draft.language) {
-                        ForEach(Languages.all) { lang in Text(lang.name).tag(lang.code) }
-                    }.labelsHidden().pickerStyle(.menu).tint(Theme.textPrimary)
-                    if !ModelCatalog.spec(for: vm.draft.modelId).multilingual {
-                        Text("The selected model is English-only; transcription uses English.")
+                    if vm.draft.model.multilingual {
+                        Picker("", selection: $vm.draft.language) {
+                            ForEach(Languages.all) { lang in Text(lang.name).tag(lang.code) }
+                        }.labelsHidden().pickerStyle(.menu).tint(Theme.textPrimary)
+                        if vm.draft.language == "auto" && !vm.draft.model.isCloud {
+                            Text("Auto-detect skips English vocabulary hints. Your text replacements still apply.")
+                                .font(.system(size: 11)).foregroundStyle(Theme.textFaint)
+                        }
+                    } else {
+                        Text("This model uses English. Choose a multilingual model for other languages.")
                             .font(.system(size: 11)).foregroundStyle(Theme.textFaint)
                     }
                 }

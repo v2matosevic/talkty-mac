@@ -45,6 +45,8 @@ public final class AudioCaptureService: @unchecked Sendable {
     /// from a retired tap (a buffer still in flight when stop() removed it) is dropped,
     /// so it can never append the previous take's audio to the next one.
     private var generation = 0
+    private var latestLevel: Float = 0
+    private var pendingLevelGeneration: Int?
 
     public init() {}
 
@@ -160,8 +162,22 @@ public final class AudioCaptureService: @unchecked Sendable {
                 lock.unlock()
             }
         }
-        let level = min(1, peak)
-        DispatchQueue.main.async { [weak self] in self?.onLevel?(level) }
+        // A busy main queue needs only the most recent level from the active tap.
+        lock.lock()
+        guard gen == generation else { lock.unlock(); return }
+        latestLevel = min(1, peak)
+        guard pendingLevelGeneration != gen else { lock.unlock(); return }
+        pendingLevelGeneration = gen
+        lock.unlock()
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            self.lock.lock()
+            guard gen == self.generation else { self.lock.unlock(); return }
+            let level = self.latestLevel
+            self.pendingLevelGeneration = nil
+            self.lock.unlock()
+            self.onLevel?(level)
+        }
     }
 
     // MARK: Resample
