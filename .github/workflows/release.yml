@@ -10,7 +10,7 @@ permissions:
 
 jobs:
   build:
-    runs-on: macos-14            # Apple Silicon
+    runs-on: macos-15            # Apple Silicon
     env:
       # 'true' only when Developer ID signing + notarization secrets are configured.
       # Without them the DMG is still produced, just self-signed (Gatekeeper warns).

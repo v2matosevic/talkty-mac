@@ -28,6 +28,39 @@ do {
     eq(cb.getText(), nil, "empty snapshot restores to empty")
 }
 
+// MARK: Auto-paste after an update changed the app signature
+do {
+    let board = NSPasteboard.withUniqueName()
+    defer { board.releaseGlobally() }
+    let cb = ClipboardService(pasteboard: board)
+    cb.setText("previous copy")
+    var trusted = false
+    var pastes: [String] = []
+    let service = AutoPasteService(pasteboard: board, isTrusted: { trusted }, postCommandV: {
+        pastes.append(cb.getText() ?? "")
+        return true
+    })
+    var settings = AppSettings()
+    settings.hints.hasSeenAutoPasteHint = true
+    check(!service.needsPermission(for: settings), "clipboard-only launch needs no permission")
+    settings.autoPaste = true
+    check(service.needsPermission(for: settings), "past hint cannot suppress the launch permission check")
+    eq(service.insert("blocked", keepOnClipboard: nil, method: .paste), .needsPermission, "blocked paste reported")
+    eq(pastes, [], "no event before grant")
+    eq(cb.getText(), "previous copy", "permission check leaves clipboard untouched")
+
+    trusted = true
+    check(!service.needsPermission(for: settings), "new grant is noticed without relaunching")
+    eq(service.insert(" terminal\ntext", keepOnClipboard: "terminal\ntext", method: .paste), .pasted,
+       "next take can paste")
+    eq(pastes, [" terminal\ntext"], "one paste, no replay of the blocked take")
+    service.flushPendingRestore()
+    eq(cb.getText(), "terminal\ntext", "continuation space is for insertion only")
+    trusted = false
+    eq(service.insert("revoked", keepOnClipboard: nil, method: .paste), .needsPermission, "recheck each take")
+    eq(pastes.count, 1, "no event after revocation")
+}
+
 // MARK: TextPostProcessor — segment joining
 eq(TextPostProcessor.joinSegments(["I want to build.", "a new feature"]),
    "I want to build a new feature", "false-break merge")

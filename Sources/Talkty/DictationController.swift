@@ -512,10 +512,12 @@ final class DictationController {
                 Log.info("Auto-paste: inserted \(pasteText.count) chars at cursor"
                     + (continuesPreviousTake ? " (continuation)" : ""))
             case .needsPermission:
-                clipboardOK = clipboard.setText(text)   // fallback so ⌘V works
-                Log.warning("Auto-paste: needs Accessibility, text on clipboard (⌘V to paste)")
-                output = "Copied"
-                if clipboardOK { remindAccessibilityOnce() }
+                lastPasteAt = nil
+                let copied = clipboard.setText(text)
+                Log.warning("Auto-paste needs Accessibility. Fallback: \(copied ? "clipboard" : "History")")
+                fail(copied ? "Allow Accessibility\nCopied. Press ⌘V" : "Allow Accessibility\nCheck History")
+                if copied { remindAccessibilityOnce() }
+                return
             case .failed:
                 clipboardOK = clipboard.setText(text)
                 output = "Copied"
@@ -534,7 +536,7 @@ final class DictationController {
         if s.showNotification { notify("Transcribed", text) }
     }
 
-    /// A take that produced nothing usable. The pill shows the reason a bit longer.
+    /// Recording or delivery failed. The pill shows the reason a bit longer.
     private func fail(_ message: String) {
         Log.info("Take did not complete")
         state.recordingState = .failed
@@ -636,9 +638,9 @@ final class DictationController {
     // MARK: Auto-paste permission
 
     /// If auto-paste is enabled without Accessibility, surface the system prompt
-    /// (with its "Open System Settings" button). Called when settings are applied.
+    /// (with its "Open System Settings" button) at launch and when settings are applied.
     func ensureAutoPastePermission() {
-        guard settings.settings.autoPaste, !PermissionsService.hasAccessibility else { return }
+        guard autoPaste.needsPermission(for: settings.settings) else { return }
         Log.info("Auto-paste enabled without Accessibility, prompting")
         PermissionsService.requestAccessibility()
     }

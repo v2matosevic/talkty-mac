@@ -76,9 +76,16 @@ before repeating the command yourself.
    ```bash
    xattr -dr com.apple.quarantine /Applications/Talkty.app
    ```
-4. Look for the mic glyph in the menu bar. Grant **Microphone** when prompted. Grant
-   **Accessibility** only if you turn on type-at-cursor. The global hotkey itself
-   needs no special permission.
+4. Allow microphone access when you first record. If you use **Auto-paste at
+   cursor**, also enable Talkty in System Settings > Privacy & Security >
+   Accessibility. The global hotkey works without Accessibility.
+
+If dictation copies text but stops pasting after an update, press Command+V
+to paste the current transcript. Open Talkty Settings > Behavior and check
+the status under Auto-paste at cursor. Click Grant if access is missing.
+If macOS still lists an older copy as enabled, remove that entry and add
+`/Applications/Talkty.app` again. Try a new recording with the cursor in
+the same app until the text appears.
 
 > Notarized builds (no Gatekeeper prompt) and a Homebrew cask are on the roadmap.
 
@@ -140,8 +147,12 @@ open dist/Talkty.app
 
 For stable Microphone and Accessibility grants across rebuilds, run
 `Scripts/dev_identity.sh` once (it creates a local self-signed code-signing identity).
-`make_app.sh` then signs with it automatically. `make_app.sh release --install` also
-copies the build into `/Applications`. Open `Package.swift` in Xcode to edit.
+`make_app.sh` then signs with it automatically. `Scripts/make_app.sh release --install`
+also copies the build into `/Applications`. If your installed copy uses an Apple
+Development certificate, `--install` reuses it. The installer stops before
+replacing a certificate-signed copy with an ad hoc build. To switch certificates
+deliberately, set `TALKTY_SIGN_ID` to the new signing identity. macOS may ask
+you to grant access again.
 
 Tests run with `.build/debug/TalktyTests` after `swift build` (no Xcode required,
 Command Line Tools plus `cmake` is enough). Optional integration checks use

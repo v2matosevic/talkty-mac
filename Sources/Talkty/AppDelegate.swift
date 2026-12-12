@@ -37,6 +37,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if settings.settings.showNotification { Notifications.requestAuthorization() }
 
         dictation.registerHotkey()
+        // A replacement build can lose Accessibility while keeping auto-paste enabled.
+        dictation.ensureAutoPastePermission()
         dictation.loadModel()
 
         // First run → onboarding; otherwise check for updates in the background.

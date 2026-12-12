@@ -72,11 +72,22 @@ cat > "$APP/Contents/Info.plist" <<PLIST
 </plist>
 PLIST
 
-# Prefer a stable self-signed identity (keeps TCC grants across rebuilds — see
-# Scripts/dev_identity.sh); fall back to ad-hoc. TALKTY_SIGN_ID overrides both.
+# Only local installs may reuse an installed Apple Development identity.
+# Never select a personal development certificate for a distribution build.
+DEST="/Applications/Talkty.app"
+INSTALLED_DEV=""
+REQUIREMENT=""
+if [ "$INSTALL" = "1" ] && [ -d "$DEST" ]; then
+    REQUIREMENT="$(codesign -d -r- "$DEST" 2>/dev/null | sed -n 's/^designated => //p')"
+    INSTALLED_DEV="$(codesign -dvv "$DEST" 2>&1 | sed -n 's/^Authority=\(Apple Development: .*\)$/\1/p')"
+fi
+
 TALKTY_KC="$HOME/Library/Keychains/talkty-dev.keychain-db"
 if [ -n "${TALKTY_SIGN_ID:-}" ]; then
     SIGN_ID="$TALKTY_SIGN_ID"
+elif [ -n "$INSTALLED_DEV" ]; then
+    codesign --verify --strict "$DEST"
+    SIGN_ID="$INSTALLED_DEV"
 elif [ -f "$TALKTY_KC" ] && security find-identity -p codesigning -v "$TALKTY_KC" 2>/dev/null | grep -q "Talkty Dev"; then
     SIGN_ID="Talkty Dev"
     security unlock-keychain -p talkty-dev "$TALKTY_KC" 2>/dev/null || true
@@ -88,12 +99,20 @@ else
     SIGN_ID="-"
 fi
 
-echo "==> Code-signing ($([ "$SIGN_ID" = "-" ] && echo ad-hoc || echo "$SIGN_ID"))…"
-codesign --force --deep --sign "$SIGN_ID" "$APP" >/dev/null 2>&1
-codesign --verify --verbose=1 "$APP" 2>&1 | sed 's/^/    /' || true
+echo "==> Code-signing ($([ "$SIGN_ID" = "-" ] && echo ad-hoc || echo certificate))…"
+codesign --force --deep --sign "$SIGN_ID" "$APP"
+codesign --verify --strict --verbose=1 "$APP"
 
 if [ "$INSTALL" = "1" ]; then
-    DEST="/Applications/Talkty.app"
+    # A working app can lose Accessibility and Microphone access on a signer
+    # change. Ad hoc installs have no stable requirement to preserve.
+    if [ -n "$REQUIREMENT" ] && ! codesign --verify -R="$REQUIREMENT" "$APP" 2>/dev/null; then
+        echo "Signing identity change may reset Accessibility and Microphone permissions." >&2
+        if [ -z "${TALKTY_SIGN_ID:-}" ] || [ "$SIGN_ID" = "-" ]; then
+            echo "Keeping the installed app. Set TALKTY_SIGN_ID to a certificate to switch deliberately." >&2
+            exit 1
+        fi
+    fi
     echo "==> Installing to ${DEST}…"
     rm -rf "${DEST}"
     ditto "$APP" "${DEST}"            # ditto preserves the code signature

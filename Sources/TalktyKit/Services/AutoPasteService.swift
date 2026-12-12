@@ -33,12 +33,31 @@ public final class AutoPasteService: @unchecked Sendable {   // main-thread conf
         Method(rawValue: UserDefaults.standard.string(forKey: "autoPasteMethod") ?? "") ?? .paste
     }
 
-    private let clipboard = ClipboardService()
+    private let pasteboard: NSPasteboard
+    private let clipboard: ClipboardService
+    private let isTrusted: () -> Bool
+    private let postCommandV: () -> Bool
     private var pendingRestore: Timer?
 
-    public init() {}
+    public convenience init() {
+        self.init(pasteboard: .general, isTrusted: { PermissionsService.hasAccessibility },
+                  postCommandV: Self.sendCommandV)
+    }
 
-    public var hasAccessibility: Bool { AXIsProcessTrusted() }
+    // Tests use a private pasteboard and never post events to the desktop.
+    init(pasteboard: NSPasteboard, isTrusted: @escaping () -> Bool, postCommandV: @escaping () -> Bool) {
+        self.pasteboard = pasteboard
+        self.clipboard = ClipboardService(pasteboard: pasteboard)
+        self.isTrusted = isTrusted
+        self.postCommandV = postCommandV
+    }
+
+    public var hasAccessibility: Bool { isTrusted() }
+
+    /// The saved onboarding hint can outlive the signing identity it applied to.
+    public func needsPermission(for settings: AppSettings) -> Bool {
+        settings.autoPaste && !hasAccessibility
+    }
 
     /// Wait until the user releases the hotkey's modifiers, so a still-held key
     /// (e.g. the Option from ⌥Q) doesn't turn ⌘V into ⌥⌘V or alter typed characters.
@@ -72,12 +91,16 @@ public final class AutoPasteService: @unchecked Sendable {   // main-thread conf
     /// the clipboard before. Only the `paste` method touches the clipboard at all.
     @discardableResult
     public func insert(_ text: String, keepOnClipboard: String?) -> Result {
+        insert(text, keepOnClipboard: keepOnClipboard, method: Self.method)
+    }
+
+    func insert(_ text: String, keepOnClipboard: String?, method: Method) -> Result {
         guard !text.isEmpty else { return .pasted }
-        guard AXIsProcessTrusted() else {
+        guard hasAccessibility else {
             Log.warning("Auto-paste skipped: Accessibility permission not granted")
             return .needsPermission
         }
-        switch Self.method {
+        switch method {
         case .paste: return pasteText(text, keepOnClipboard: keepOnClipboard)
         case .type: return typeText(text)
         }
@@ -93,7 +116,7 @@ public final class AutoPasteService: @unchecked Sendable {   // main-thread conf
             Log.error("Auto-paste: couldn't write the pasteboard")
             return .failed
         }
-        let generation = NSPasteboard.general.changeCount
+        let generation = pasteboard.changeCount
         guard postCommandV() else {
             Log.error("Auto-paste: failed to create ⌘V events")
             return .failed
@@ -106,7 +129,7 @@ public final class AutoPasteService: @unchecked Sendable {   // main-thread conf
             self.pendingRestore = nil
             // Only touch the clipboard if it still holds OUR paste text. If the user (or
             // anything else) copied something newer in the meantime, leave it alone.
-            guard NSPasteboard.general.changeCount == generation else {
+            guard self.pasteboard.changeCount == generation else {
                 Log.debug("Auto-paste: clipboard changed since paste, leaving it")
                 return
             }
@@ -141,7 +164,7 @@ public final class AutoPasteService: @unchecked Sendable {   // main-thread conf
         timer.invalidate()
     }
 
-    private func postCommandV() -> Bool {
+    private static func sendCommandV() -> Bool {
         let src = CGEventSource(stateID: .combinedSessionState)
         let vKey = CGKeyCode(kVK_ANSI_V)
         guard let down = CGEvent(keyboardEventSource: src, virtualKey: vKey, keyDown: true),
@@ -165,7 +188,7 @@ public final class AutoPasteService: @unchecked Sendable {   // main-thread conf
     @discardableResult
     public func typeText(_ text: String) -> Result {
         guard !text.isEmpty else { return .pasted }
-        guard AXIsProcessTrusted() else {
+        guard hasAccessibility else {
             Log.warning("Auto-paste skipped: Accessibility permission not granted")
             return .needsPermission
         }

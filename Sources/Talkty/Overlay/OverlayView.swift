@@ -9,17 +9,20 @@ struct OverlayView: View {
     var body: some View {
         HStack(spacing: 10) {
             RecordDot(color: state.accent, active: state.recordingState == .listening)
-            WaveformBars(level: CGFloat(state.audioLevel),
-                         color: state.accent,
-                         active: state.recordingState == .listening)
-                .frame(width: 26, height: 18)
+            if state.recordingState != .failed {
+                WaveformBars(level: CGFloat(state.audioLevel),
+                             color: state.accent,
+                             active: state.recordingState == .listening)
+                    .frame(width: 26, height: 18)
+            }
             Text(label)
-                .font(Theme.mono(13, .medium))
+                .font(state.recordingState == .failed ? .system(size: 13, weight: .medium) : Theme.mono(13, .medium))
                 .foregroundStyle(labelColor)
                 .monospacedDigit()
-                .lineLimit(1)
+                .lineLimit(state.recordingState == .failed ? 2 : 1)
+                .multilineTextAlignment(.center)
                 .truncationMode(.tail)
-                .frame(maxWidth: 150)
+                .frame(maxWidth: state.recordingState == .failed ? 174 : 150)
                 .fixedSize(horizontal: false, vertical: true)
             PromptToggle(state: state)
         }

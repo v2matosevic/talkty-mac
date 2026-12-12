@@ -2,6 +2,22 @@
 
 User-facing changes, newest first.
 
+## [1.6.0] - 2026-12-12
+
+- Talkty checks Accessibility at launch when auto-paste is on. If an update
+  removed access, the recording window explains why pasting stopped and how
+  to paste the current transcript. Local installs reuse an existing Apple
+  Development certificate and guard against losing it on a rebuild.
+- Auto-paste waits for you to release the shortcut and skips the paste if
+  you switch apps during transcription. You can recover the text in History.
+- Local transcription can start during a pause. Talkty reuses that work only
+  when it matches the complete recording. Early cloud requests cost extra
+  and stay off by default.
+- Search History for the original dictation or the finished prompt. English
+  dictation now gives your vocabulary priority. Beam search is optional.
+- You can send text to a Hephaestus draft for review. Optional voice commands
+  use a compatible local Hermes service.
+
 ## [1.5.0] - 2026-09-05
 
 Parity pass with the Windows app (1.1.6 through 1.3.1), plus the paste fix.

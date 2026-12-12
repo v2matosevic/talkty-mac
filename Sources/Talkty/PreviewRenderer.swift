@@ -29,6 +29,8 @@ enum PreviewRenderer {
                size: CGSize(width: 240, height: 64), name: "overlay-transcribing", dir: dir)
         render(overlay(.copied, level: 0, elapsed: 0),
                size: CGSize(width: 240, height: 64), name: "overlay-copied", dir: dir)
+        render(overlay(.failed, level: 0, elapsed: 0),
+               size: CGSize(width: 240, height: 64), name: "overlay-accessibility", dir: dir)
 
         // Main window (with update banner + sample history)
         let mainState = AppState()
@@ -68,6 +70,7 @@ enum PreviewRenderer {
         let s = AppState()
         s.recordingState = rs; s.audioLevel = level; s.elapsed = elapsed
         if rs == .copied { s.statusText = "Copied" }
+        if rs == .failed { s.statusText = "Allow Accessibility\nCopied. Press ⌘V" }
         return ZStack { Color(hex: 0x2A2A30); OverlayView(state: s) }
     }
 
