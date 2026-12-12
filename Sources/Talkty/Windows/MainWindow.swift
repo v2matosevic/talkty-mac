@@ -127,8 +127,11 @@ struct MainView: View {
                     Spacer(minLength: 0)
                     Button("Discard") { state.retryRecording = nil }
                         .buttonStyle(.plain).foregroundStyle(Theme.textMuted)
-                    Button("Retry") { state.onRetry?() }
-                        .buttonStyle(.bordered).help("Retry without auto-paste. Cloud retries may cost money.")
+                    Button { state.onRetry?() } label: {
+                        Text("Retry").fontWeight(.semibold).foregroundStyle(Color.white)
+                            .padding(.horizontal, 12).padding(.vertical, 5)
+                            .background(Theme.purple, in: RoundedRectangle(cornerRadius: 6))
+                    }.buttonStyle(.plain).help("Retry without auto-paste. Cloud retries may cost money.")
                 }
                 .disabled(!state.canRetry)
                 .font(.system(size: 11)).padding(.horizontal, 12).padding(.vertical, 8)
@@ -258,7 +261,7 @@ struct MainView: View {
 /// One history row. Click copies the text; a Prompting take shows a PROMPT badge and
 /// the words as spoken on a second line (click that line to copy just those). Hover
 /// reveals delete.
-private struct HistoryRow: View {
+struct HistoryRow: View {
     let entry: HistoryEntry
     let copied: Bool
     let onCopy: () -> Void

@@ -51,6 +51,9 @@ jobs:
           codesign --verify --deep --strict dist/Talkty.app
           dist/Talkty.app/Contents/MacOS/Talkty --render dist/previews
           test -s dist/previews/retry.png
+          test -s dist/previews/history-original.png
+          test -s dist/previews/main.png
+          test -s dist/previews/settings.png
           Scripts/make_dmg.sh release --no-build
           hdiutil verify dist/Talkty-1.5.1.dmg
           cd dist

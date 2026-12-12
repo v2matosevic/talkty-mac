@@ -3,9 +3,8 @@ import SwiftUI
 import TalktyKit
 
 /// Off-screen rendering of key views to PNGs (via ImageRenderer) so the UI can be
-/// inspected without a display or Screen Recording permission. Invoked with
-/// `Talkty --render [outdir]`. Note: AppKit-backed controls (Picker/TextEditor)
-/// may render blank — this verifies the custom-drawn layout/colors, not those.
+/// inspected without Screen Recording permission. Use AppKit for windows with
+/// native text fields, pickers and scrolling. ImageRenderer handles pure SwiftUI.
 @MainActor
 enum PreviewRenderer {
     static func run(outDir: String) {
@@ -17,7 +16,7 @@ enum PreviewRenderer {
         vm.draft.autoPaste = true   // show the auto-paste row + its Accessibility indicator
         let models = ModelManager()
         // Render the sections directly (ImageRenderer doesn't lay out ScrollView content).
-        render(ZStack(alignment: .top) {
+        renderWindow(ZStack(alignment: .top) {
                    Theme.bg
                    SettingsSections(vm: vm, models: models).padding(20)
                },
@@ -40,15 +39,18 @@ enum PreviewRenderer {
             HistoryEntry(text: "Deploy the staging branch to Vercel.", durationSeconds: 0.9),
             HistoryEntry(text: "Add a Postgres index on the users table.", durationSeconds: 1.1),
         ]
-        render(MainView(state: mainState, vm: mainVM, onToggle: {}, onSettings: {}),
+        renderWindow(MainView(state: mainState, vm: mainVM, onToggle: {}, onSettings: {}),
                size: CGSize(width: 380, height: 460), name: "main", dir: dir)
 
         mainState.updateAvailable = nil
         mainState.retryRecording = RetryRecording(take: RawTake(samples: Array(repeating: 0.1, count: 320000), sampleRate: 16000),
                                                   model: ModelCatalog.spec(for: "large-v3-turbo"))
         mainVM.history[0].originalRecognition = "Let me re-factor the authentication middleware."
-        render(MainView(state: mainState, vm: mainVM, onToggle: {}, onSettings: {}),
+        renderWindow(MainView(state: mainState, vm: mainVM, onToggle: {}, onSettings: {}),
                size: CGSize(width: 380, height: 460), name: "retry", dir: dir)
+        render(HistoryRow(entry: mainVM.history[0], copied: false, onCopy: {}, onCopyRaw: {},
+                          onCopyOriginal: {}, onDelete: {}).background(Theme.bg),
+               size: CGSize(width: 380, height: 56), name: "history-original", dir: dir)
 
         render(OnboardingView(hotkey: "⌥Q", onOpenSettings: {}, onGetStarted: {}),
                size: CGSize(width: 500, height: 420), name: "onboarding", dir: dir)
@@ -111,6 +113,27 @@ enum PreviewRenderer {
                 .fill(LinearGradient(colors: [.white, .white.opacity(0.85)],
                                      startPoint: .top, endPoint: .bottom))
                 .frame(width: 44, height: h)
+        }
+    }
+
+    // The host window is never ordered on screen. Cache the real SwiftUI/AppKit
+    // hierarchy so a placeholder for an unsupported control cannot pass review.
+    private static func renderWindow(_ view: some View, size: CGSize, name: String, dir: URL) {
+        let frame = NSRect(origin: .zero, size: size)
+        let window = NSWindow(contentRect: frame, styleMask: [.borderless], backing: .buffered, defer: false)
+        window.appearance = NSAppearance(named: .darkAqua)
+        let host = NSHostingView(rootView: view.frame(width: size.width, height: size.height))
+        window.contentView = host
+        host.frame = frame
+        host.layoutSubtreeIfNeeded()
+        window.displayIfNeeded()
+        guard let bitmap = host.bitmapImageRepForCachingDisplay(in: host.bounds) else {
+            print("No bitmap for \(name)")
+            return
+        }
+        host.cacheDisplay(in: host.bounds, to: bitmap)
+        if let png = bitmap.representation(using: .png, properties: [:]) {
+            try? png.write(to: dir.appendingPathComponent("\(name).png"))
         }
     }
 
