@@ -9,12 +9,17 @@ public final class WhisperEngine {
     private let lock = NSLock()
     public private(set) var loadedModelPath: String?
 
-    /// Cooperative-cancel flag read by whisper's abort_callback between decode steps.
-    /// Written WITHOUT the engine lock on purpose: requestAbort() is called precisely
-    /// while transcribeSegments holds the lock. Single-byte stores/loads are atomic on
-    /// arm64 and eventual visibility is all the callback needs (whisper.cpp's own
-    /// examples use a plain C bool the same way).
-    private let abortFlag = UnsafeMutablePointer<Bool>.allocate(capacity: 1)
+    // The engine lock spans whisper_full. Cancellation needs a separate lock
+    // because the abort callback can run on a different native thread.
+    public final class Cancellation: @unchecked Sendable {
+        private let lock = NSLock()
+        private var flag = false
+        public init() {}
+        public func cancel() { lock.withLock { flag = true } }
+        fileprivate var cancelled: Bool { lock.withLock { flag } }
+    }
+    private let cancelLock = NSLock()
+    private var running: Cancellation?
 
     public enum EngineError: Error, CustomStringConvertible {
         case modelLoadFailed(String)
@@ -31,17 +36,16 @@ public final class WhisperEngine {
         }
     }
 
-    public init() { abortFlag.pointee = false }
+    public init() {}
     deinit {
         unload()
-        abortFlag.deallocate()
     }
 
     /// Ask a running whisper_full to bail at its next decode step (cooperative — takes
     /// effect within one step, not instantly). Safe to call from any thread, including
     /// while transcribeSegments holds the engine lock; the flag resets on the next call.
     public func requestAbort() {
-        abortFlag.pointee = true
+        cancelLock.withLock { running?.cancel() }
     }
 
     public var isLoaded: Bool { lock.withLock { ctx != nil } }
@@ -95,10 +99,13 @@ public final class WhisperEngine {
                                    initialPrompt: String? = nil,
                                    threads: Int32 = WhisperEngine.defaultThreads,
                                    audioCtx: Int32 = 0,
-                                   beamSize: Int32 = 1) throws -> [String] {
+                                   beamSize: Int32 = 1,
+                                   cancellation: Cancellation = Cancellation()) throws -> [String] {
         lock.lock(); defer { lock.unlock() }
         guard let ctx else { throw EngineError.notLoaded }
-        abortFlag.pointee = false   // fresh run; a stale abort must not kill it
+        cancelLock.withLock { running = cancellation }
+        defer { cancelLock.withLock { running = nil } }
+        guard !cancellation.cancelled, !Task.isCancelled else { throw EngineError.cancelled }
 
         let strategy = beamSize > 1 ? WHISPER_SAMPLING_BEAM_SEARCH : WHISPER_SAMPLING_GREEDY
         var params = whisper_full_default_params(strategy)
@@ -134,14 +141,14 @@ public final class WhisperEngine {
         // Cooperative cancel: whisper polls this between encode/decode steps, so a
         // timed-out or quitting caller can actually free the engine (requestAbort()).
         params.abort_callback = { userData in
-            userData!.assumingMemoryBound(to: Bool.self).pointee
+            Unmanaged<Cancellation>.fromOpaque(userData!).takeUnretainedValue().cancelled
         }
-        params.abort_callback_user_data = UnsafeMutableRawPointer(abortFlag)
+        params.abort_callback_user_data = Unmanaged.passUnretained(cancellation).toOpaque()
 
         let rc = samples.withUnsafeBufferPointer { buf in
             whisper_full(ctx, params, buf.baseAddress, Int32(buf.count))
         }
-        if abortFlag.pointee {
+        if cancellation.cancelled {
             Log.info("Transcription aborted mid-run (rc=\(rc))")
             throw EngineError.cancelled
         }

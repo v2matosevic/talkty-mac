@@ -3,9 +3,9 @@ import AppKit
 /// NSPasteboard wrapper with the original's retry-on-contention behavior, plus
 /// save/restore so auto-paste can leave the user's clipboard intact.
 public final class ClipboardService {
-    private let pasteboard = NSPasteboard.general
+    private let pasteboard: NSPasteboard
 
-    public init() {}
+    public init(pasteboard: NSPasteboard = .general) { self.pasteboard = pasteboard }
 
     @discardableResult
     public func setText(_ text: String, retries: Int = 3) -> Bool {

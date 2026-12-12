@@ -10,6 +10,7 @@ public final class HotkeyService {
     public var onKeyDown: (() -> Void)?
     /// Hotkey key-up — only used in push-to-talk mode (to stop).
     public var onKeyUp: (() -> Void)?
+    public var onCommand: (() -> Void)?
     public var onCancel: (() -> Void)?
 
     /// Hold-to-talk: report key-down/up edges instead of debounced toggles.
@@ -17,11 +18,14 @@ public final class HotkeyService {
     private var held = false
 
     private var toggleRef: EventHotKeyRef?
+    private var commandRef: EventHotKeyRef?
+    private var commandHeld = false
     private var cancelRef: EventHotKeyRef?
     private var handlerInstalled = false
     private var lastToggle = Date.distantPast
 
     private static let toggleID: UInt32 = 0x544B5901   // 'TKY\x01'
+    private static let commandID: UInt32 = 0x544B5903
     private static let cancelID: UInt32 = 0x544B5902
 
     public init() {}
@@ -72,6 +76,9 @@ public final class HotkeyService {
                 Log.debug("Hotkey: key-up (push-to-talk)")
                 onKeyUp?()
             }
+        } else if id == Self.commandID {
+            if kind == UInt32(kEventHotKeyReleased) { commandHeld = false }
+            else if !commandHeld { commandHeld = true; onCommand?() }
         } else if id == Self.cancelID, kind == UInt32(kEventHotKeyPressed) {
             Log.debug("Hotkey: cancel (ESC) fired")
             onCancel?()
@@ -95,6 +102,17 @@ public final class HotkeyService {
     public func unregisterToggle() {
         if let toggleRef { UnregisterEventHotKey(toggleRef) }
         toggleRef = nil
+    }
+
+    public func enableCommands(_ enabled: Bool) -> Bool {
+        if let commandRef { UnregisterEventHotKey(commandRef) }
+        commandRef = nil
+        commandHeld = false
+        guard enabled else { return true }
+        installHandlerIfNeeded()
+        let id = EventHotKeyID(signature: OSType(0x544B5953), id: Self.commandID)
+        return RegisterEventHotKey(UInt32(kVK_ANSI_W), UInt32(optionKey), id,
+                                   GetEventDispatcherTarget(), 0, &commandRef) == noErr
     }
 
     /// Register ESC (keyCode 53) as a no-modifier cancel hotkey while recording.

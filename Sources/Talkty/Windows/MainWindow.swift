@@ -27,7 +27,7 @@ final class MainViewModel: ObservableObject {
 
     /// History filtered by the search box (case-insensitive substring, both halves of a prompt entry).
     var filtered: [HistoryEntry] {
-        let q = searchText.trimmingCharacters(in: .whitespaces)
+        let q = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
         return q.isEmpty ? history : history.filter {
             $0.text.localizedCaseInsensitiveContains(q) || ($0.rawTranscription?.localizedCaseInsensitiveContains(q) ?? false)
         }
@@ -82,8 +82,8 @@ final class MainWindowController {
     init(state: AppState, history: HistoryStore,
          onToggle: @escaping () -> Void, onSettings: @escaping () -> Void) {
         let vm = MainViewModel(history: history)
-        window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 380, height: 460),
-                          styleMask: [.titled, .closable, .fullSizeContentView],
+        window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 422, height: 548),
+                          styleMask: [.titled, .closable, .resizable, .fullSizeContentView],
                           backing: .buffered, defer: false)
         window.title = "Talkty"
         window.titlebarAppearsTransparent = true
@@ -91,6 +91,7 @@ final class MainWindowController {
         window.isMovableByWindowBackground = true
         window.backgroundColor = NSColor(Theme.bg)
         window.isReleasedWhenClosed = false
+        window.contentMinSize = NSSize(width: 360, height: 460)
         window.center()
         window.contentView = NSHostingView(rootView:
             MainView(state: state, vm: vm, onToggle: onToggle, onSettings: onSettings))
@@ -106,6 +107,7 @@ struct MainView: View {
     @ObservedObject var vm: MainViewModel
     let onToggle: () -> Void
     let onSettings: () -> Void
+    @State private var choosingDestination = false
 
     var body: some View {
         VStack(spacing: 0) {
@@ -115,13 +117,14 @@ struct MainView: View {
             Divider().background(Theme.border)
             historyArea
         }
-        .frame(width: 380, height: 460)
+        .frame(minWidth: 360, maxWidth: .infinity, minHeight: 460, maxHeight: .infinity)
+        .sheet(isPresented: $choosingDestination) { DraftPicker(state: state) }
         .background(Theme.bg)
     }
 
     private var titleBar: some View {
         HStack {
-            Text("Talkty").font(.system(size: 13, weight: .semibold)).foregroundStyle(Theme.textMuted)
+            Text("Talkty").padding(.leading, 64).font(.system(size: 13, weight: .semibold)).foregroundStyle(Theme.textMuted)
             Spacer()
             Button(action: onSettings) {
                 Image(systemName: "gearshape").font(.system(size: 14)).foregroundStyle(Theme.textMuted)
@@ -144,22 +147,67 @@ struct MainView: View {
     }
 
     private var recordArea: some View {
-        VStack(spacing: 14) {
-            Button(action: onToggle) {
-                ZStack {
-                    Circle().strokeBorder(state.accent.opacity(0.25), lineWidth: 2).frame(width: 64, height: 64)
-                    Circle().fill(state.accent).frame(width: dotSize, height: dotSize)
-                        .animation(.spring(response: 0.3), value: state.recordingState)
+        let active = state.recordingState == .listening
+        let busy = state.recordingState == .transcribing || state.recordingState == .loadingModel
+        let model = state.applied.model
+        return VStack(spacing: 12) {
+            HStack(spacing: 14) {
+                Button(action: onToggle) {
+                    Image(systemName: active ? "stop.fill" : "mic.fill")
+                        .font(.system(size: 21, weight: .medium))
+                        .foregroundStyle(Theme.bg)
+                        .frame(width: 50, height: 50)
+                        .background(state.accent, in: Circle())
+                }.buttonStyle(.plain).disabled(busy)
+                    .accessibilityLabel(active ? "Stop recording" : "Start recording")
+                VStack(alignment: .leading, spacing: 5) {
+                    Text(statusText).font(.system(size: 15, weight: .semibold))
+                        .foregroundStyle(Theme.textPrimary).lineLimit(2).help(statusText)
+                    Text(shortcutHint).font(.system(size: 12)).foregroundStyle(Theme.textMuted)
                 }
-            }.buttonStyle(.plain)
-            Text(statusText).font(.system(size: 14, weight: .semibold)).foregroundStyle(Theme.textPrimary)
-            Text(state.recordingState == .noModel ? "Open Settings to download a model" : "Press \(state.hotkeyDisplay) anywhere")
-                .font(.system(size: 11)).foregroundStyle(Theme.textMuted)
-            LevelBar(fraction: Double(state.audioLevel),
-                     color: state.recordingState == .listening ? Theme.red : Theme.green, height: 3)
-                .padding(.horizontal, 40)
+                Spacer(minLength: 0)
+                if active { Text(state.elapsedDisplay).font(Theme.mono(13)).foregroundStyle(Theme.red) }
+            }
+            if active {
+                LevelBar(fraction: Double(state.audioLevel), color: Theme.red, height: 3)
+            }
+            HStack(spacing: 6) {
+                Image(systemName: model.isCloud ? "cloud" : "cpu")
+                Text(model.isCloud ? "Cloud" : "Local").fontWeight(.medium)
+                Text(model.displayName).foregroundStyle(Theme.textMuted)
+                Spacer()
+                if !model.isCloud && state.applied.enhancedDecoding { Text("Beam 5") }
+            }.font(.system(size: 12)).foregroundStyle(Theme.textPrimary)
+            Button { choosingDestination = true } label: {
+                HStack(spacing: 12) {
+                    Image(systemName: state.destination == nil ? "text.alignleft" : "square.and.pencil")
+                        .font(.system(size: 16)).foregroundStyle(Theme.green)
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(state.destination?.label ?? state.applied.outputName)
+                            .font(.system(size: 13, weight: .medium)).foregroundStyle(Theme.textPrimary)
+                            .lineLimit(1).truncationMode(.middle)
+                        Text(state.destination == nil ? state.applied.outputHint : "Review in ADE before sending")
+                            .font(.system(size: 11)).foregroundStyle(Theme.textMuted)
+                    }
+                    Spacer()
+                    Image(systemName: "chevron.right").foregroundStyle(Theme.textMuted)
+                }
+                .padding(12).background(Theme.card, in: RoundedRectangle(cornerRadius: Theme.radius))
+                .contentShape(Rectangle())
+            }.buttonStyle(.plain).disabled(active || busy).help("Choose a destination or retry saved drafts")
         }
-        .padding(.vertical, 22)
+        .padding(.horizontal, 20).padding(.vertical, 14)
+    }
+
+    private var shortcutHint: String {
+        switch state.recordingState {
+        case .noModel: return "Open Settings to choose a model"
+        case .listening: return "Esc cancels"
+        case .transcribing: return state.commandMode ? "Hermes voice" : "Processing recording"
+        default:
+            let action = state.applied.pushToTalk ? "Hold" : "Press"
+            return "\(action) \(state.hotkeyDisplay) anywhere"
+        }
     }
 
     private var historyArea: some View {
@@ -179,16 +227,16 @@ struct MainView: View {
             if !vm.history.isEmpty { searchField }
 
             if vm.history.isEmpty {
-                Text("Your transcriptions will appear here. Press \(state.hotkeyDisplay) to start.")
+                Text("Your transcriptions will appear here.")
                     .font(.system(size: 12)).foregroundStyle(Theme.textFaint)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else if vm.filtered.isEmpty {
-                Text("No matches.")
+                Text("No matching transcriptions.")
                     .font(.system(size: 12)).foregroundStyle(Theme.textFaint)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 ScrollView {
-                    VStack(spacing: 0) {
+                    LazyVStack(spacing: 0) {
                         ForEach(vm.filtered) { entry in
                             HistoryRow(entry: entry, copied: vm.copiedId == entry.id,
                                        onCopy: { vm.copy(entry) },
@@ -218,12 +266,12 @@ struct MainView: View {
         .padding(.horizontal, 20).padding(.bottom, 6)
     }
 
-    private var dotSize: CGFloat { state.recordingState == .listening ? 28 : 20 }
     private var statusText: String {
         switch state.recordingState {
-        case .idle, .copied, .cancelled: return "Ready to Record"
-        case .listening: return "Recording…"
-        case .transcribing: return state.promptingMode ? "Prompting…" : "Transcribing…"
+        case .idle: return "Ready to record"
+        case .copied, .cancelled: return state.statusText
+        case .listening: return state.commandMode ? "Listening for command…" : "Recording…"
+        case .transcribing: return state.statusText
         case .loadingModel: return "Loading Model…"
         case .failed: return state.statusText
         case .noModel: return "No Model Loaded"
@@ -261,7 +309,7 @@ private struct HistoryRow: View {
                         Image(systemName: "trash").font(.system(size: 10)).foregroundStyle(Theme.textFaint)
                     }.buttonStyle(.plain).help("Delete this entry")
                 } else {
-                    Text(timeString(entry.timestamp)).font(Theme.mono(10)).foregroundStyle(Theme.textFaint)
+                    Text(entry.timestamp, format: .dateTime.hour().minute().second()).font(Theme.mono(10)).foregroundStyle(Theme.textMuted)
                 }
             }
             if let raw = entry.rawTranscription {
@@ -276,9 +324,5 @@ private struct HistoryRow: View {
         .padding(.horizontal, 20).padding(.vertical, 9)
         .background(hovering ? Theme.card : Color.clear)
         .onHover { hovering = $0 }
-    }
-
-    private func timeString(_ d: Date) -> String {
-        let f = DateFormatter(); f.dateFormat = "HH:mm:ss"; return f.string(from: d)
     }
 }

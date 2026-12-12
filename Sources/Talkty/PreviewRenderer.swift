@@ -40,9 +40,20 @@ enum PreviewRenderer {
             HistoryEntry(text: "Deploy the staging branch to Vercel.", durationSeconds: 0.9),
             HistoryEntry(text: "Add a Postgres index on the users table.", durationSeconds: 1.1),
         ]
-        render(MainView(state: mainState, vm: mainVM, onToggle: {}, onSettings: {}),
-               size: CGSize(width: 380, height: 460), name: "main", dir: dir)
+        renderHosted(MainView(state: mainState, vm: mainVM, onToggle: {}, onSettings: {}),
+               size: CGSize(width: 422, height: 548), name: "main", dir: dir)
 
+        mainState.recordingState = .listening
+        mainState.audioLevel = 0.65
+        mainState.elapsed = 36
+        renderHosted(MainView(state: mainState, vm: mainVM, onToggle: {}, onSettings: {}),
+               size: CGSize(width: 360, height: 460), name: "main-small", dir: dir)
+
+        mainState.recordingState = .idle
+        mainState.updateAvailable = nil
+        mainVM.searchText = "No matching content"
+        renderHosted(MainView(state: mainState, vm: mainVM, onToggle: {}, onSettings: {}),
+                     size: CGSize(width: 422, height: 548), name: "main-search", dir: dir)
         render(OnboardingView(hotkey: "⌥Q", onOpenSettings: {}, onGetStarted: {}),
                size: CGSize(width: 500, height: 420), name: "onboarding", dir: dir)
         render(AboutView(version: "1.0.0"),
@@ -56,6 +67,7 @@ enum PreviewRenderer {
     private static func overlay(_ rs: RecordingState, level: Float, elapsed: TimeInterval) -> some View {
         let s = AppState()
         s.recordingState = rs; s.audioLevel = level; s.elapsed = elapsed
+        if rs == .copied { s.statusText = "Copied" }
         return ZStack { Color(hex: 0x2A2A30); OverlayView(state: s) }
     }
 
@@ -103,6 +115,20 @@ enum PreviewRenderer {
                                      startPoint: .top, endPoint: .bottom))
                 .frame(width: 44, height: h)
         }
+    }
+
+    // ImageRenderer cannot render an AppKit search field or the lazy rows
+    // of a ScrollView. Host the view offscreen without ordering a window in.
+    private static func renderHosted(_ view: some View, size: CGSize, name: String, dir: URL) {
+        let host = NSHostingView(rootView: view.frame(width: size.width, height: size.height))
+        let window = NSWindow(contentRect: NSRect(origin: .zero, size: size), styleMask: .borderless,
+                              backing: .buffered, defer: false)
+        window.appearance = NSAppearance(named: .darkAqua)
+        window.contentView = host
+        host.layoutSubtreeIfNeeded()
+        guard let bitmap = host.bitmapImageRepForCachingDisplay(in: host.bounds) else { return }
+        host.cacheDisplay(in: host.bounds, to: bitmap)
+        try? bitmap.representation(using: .png, properties: [:])?.write(to: dir.appendingPathComponent("\(name).png"))
     }
 
     private static func render(_ view: some View, size: CGSize, name: String, dir: URL) {

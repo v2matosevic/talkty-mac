@@ -18,6 +18,8 @@ final class SettingsViewModel: ObservableObject {
     @Published var testLevel: Float = 0
     @Published var testStatus = ""
     private let testCapture = AudioCaptureService()
+    private var testID = 0
+    private let state: AppState
 
     // Mic input volume — the system-wide hardware level (System Settings → Sound →
     // Input). nil = the selected device doesn't expose a volume control.
@@ -43,8 +45,9 @@ final class SettingsViewModel: ObservableObject {
     private let store: SettingsStore
     private let onApply: () -> Void
 
-    init(store: SettingsStore, onApply: @escaping () -> Void) {
+    init(store: SettingsStore, state: AppState = AppState(), onApply: @escaping () -> Void) {
         self.store = store
+        self.state = state
         self.onApply = onApply
         let s = store.settings
         self.draft = s
@@ -167,8 +170,15 @@ final class SettingsViewModel: ObservableObject {
     func toggleTest() { testing ? stopTest() : startTest() }
 
     private func startTest() {
+        testID &+= 1
+        let id = testID
         PermissionsService.requestMicrophone { [weak self] granted in
-            guard let self, granted else { self?.testStatus = "Microphone access needed"; return }
+            guard let self, id == self.testID else { return }
+            guard granted else { self.testStatus = "Microphone access needed"; return }
+            guard self.state.recordingState != .listening else {
+                self.testStatus = "Finish dictation first"
+                return
+            }
             self.testCapture.onLevel = { [weak self] level in
                 guard let self else { return }
                 self.testLevel = level
@@ -178,16 +188,24 @@ final class SettingsViewModel: ObservableObject {
                 else { self.testStatus = "Microphone OK — \(pct)%" }
             }
             let deviceID = self.draft.selectedMicrophoneId.flatMap { AudioDevices.device(forUID: $0)?.id }
-            do { try self.testCapture.start(deviceID: deviceID); self.testing = true; self.testStatus = "Listening…" }
+            do {
+                try self.testCapture.start(deviceID: deviceID, levelOnly: true)
+                self.testing = true
+                self.state.stopMicTest = { [weak self] in self?.stopTest() }
+                self.testStatus = "Listening…"
+            }
             catch { self.testStatus = "Couldn't start mic" }
         }
     }
 
     private func stopTest() {
+        testID &+= 1
         guard testing else { return }
+        state.stopMicTest = nil
         _ = testCapture.stop()
         testing = false
         testLevel = 0
+        testStatus = ""
     }
 
     func resetVocabulary() {

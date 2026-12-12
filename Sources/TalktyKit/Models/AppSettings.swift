@@ -39,6 +39,10 @@ public struct AppSettings: Codable, Equatable, Sendable {
     /// prompt (the picked one leads; the rest fall back). See `PromptingModels`.
     public var promptingModelId: String = PromptingModels.defaultId
 
+    public var enhancedDecoding = false
+    public var earlyCloudTranscription = false
+    public var voiceCommands = false
+
     public var hotkey: HotkeyConfig = .default
     /// Hold-to-talk: record while the hotkey is held, stop on release (vs. toggle).
     public var pushToTalk: Bool = false
@@ -47,6 +51,7 @@ public struct AppSettings: Codable, Equatable, Sendable {
     public init() {}
 
     private enum CodingKeys: String, CodingKey {
+        case enhancedDecoding, earlyCloudTranscription, voiceCommands
         case modelId, selectedMicrophoneId, copyToClipboard, autoPaste, showNotification
         case soundFeedback, language, autoDetectLanguage, launchAtLogin, useGPU, unloadModelWhenIdle
         case duckVolumeWhileRecording, volumeDuckLevel, useCustomVocabulary
@@ -60,6 +65,9 @@ public struct AppSettings: Codable, Equatable, Sendable {
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         let d = AppSettings()
+        enhancedDecoding = try c.decodeIfPresent(Bool.self, forKey: .enhancedDecoding) ?? d.enhancedDecoding
+        earlyCloudTranscription = try c.decodeIfPresent(Bool.self, forKey: .earlyCloudTranscription) ?? d.earlyCloudTranscription
+        voiceCommands = try c.decodeIfPresent(Bool.self, forKey: .voiceCommands) ?? d.voiceCommands
         modelId = try c.decodeIfPresent(String.self, forKey: .modelId) ?? d.modelId
         selectedMicrophoneId = try c.decodeIfPresent(String.self, forKey: .selectedMicrophoneId) ?? d.selectedMicrophoneId
         copyToClipboard = try c.decodeIfPresent(Bool.self, forKey: .copyToClipboard) ?? d.copyToClipboard

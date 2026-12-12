@@ -48,7 +48,8 @@ public final class TranscriptionService: @unchecked Sendable {   // engine is NS
     }
 
     /// Transcribe 16 kHz mono samples into a finished result (post-processed).
-    public func transcribe(samples: [Float], settings: AppSettings) -> TranscriptionResult {
+    public func transcribe(samples: [Float], settings: AppSettings,
+                           cancellation: WhisperEngine.Cancellation = .init()) -> TranscriptionResult {
         guard engine.isLoaded else { return .failure("Model not loaded") }
         guard !samples.isEmpty else { return TranscriptionResult(text: "", duration: 0) }
 
@@ -57,12 +58,12 @@ public final class TranscriptionService: @unchecked Sendable {   // engine is NS
         let replacements = Self.replacements(settings)
 
         let audioCtx = Self.experimentalAudioCtx(sampleCount: samples.count)
-        let beamSize = Self.beamSize
+        let beamSize: Int32 = settings.enhancedDecoding ? 5 : Self.beamSize
         let t0 = Date()
         do {
             let segments = try engine.transcribeSegments(samples: samples, language: language,
                                                          initialPrompt: prompt, audioCtx: audioCtx,
-                                                         beamSize: beamSize)
+                                                         beamSize: beamSize, cancellation: cancellation)
             let text = TextPostProcessor.process(segments: segments, replacements: replacements)
             let dur = -t0.timeIntervalSinceNow
             let rtf = dur / max(Double(samples.count) / Constants.sampleRate, 0.001)
@@ -81,22 +82,26 @@ public final class TranscriptionService: @unchecked Sendable {   // engine is NS
     /// tripped, so whisper bails at its next decode step and releases the engine lock
     /// (instead of pinning CPU/the lock until the runaway run finished on its own).
     public func transcribe(samples: [Float], settings: AppSettings,
-                           timeout: TimeInterval = Constants.transcriptionTimeout) async -> TranscriptionResult {
-        if settings.model.isCloud {
-            return await transcribeCloud(samples: samples, settings: settings)
+                           timeout: TimeInterval = Constants.transcriptionTimeout, early: Bool = false) async -> TranscriptionResult {
+        if settings.model.isCloud && !early {
+            return await transcribeCloud(samples: samples, settings: settings, retry: true)
         }
-        return await withTaskGroup(of: TranscriptionResult?.self) { group in
-            group.addTask { [weak self] in
-                guard let self else { return nil }
-                return self.transcribe(samples: samples, settings: settings)
+        let signal = WhisperEngine.Cancellation()
+        return await withTaskGroup(of: TranscriptionResult.self) { group in
+            group.addTask { [self] in
+                guard !Task.isCancelled else { return .cancelled }
+                if settings.model.isCloud {
+                    return await transcribeCloud(samples: samples, settings: settings, retry: false)
+                }
+                return await withTaskCancellationHandler {
+                    transcribe(samples: samples, settings: settings, cancellation: signal)
+                } onCancel: { signal.cancel() }
             }
-            group.addTask { [weak self] in
-                try? await Task.sleep(nanoseconds: UInt64(timeout * 1_000_000_000))
-                guard !Task.isCancelled else { return nil }   // transcribe won; don't abort the engine
-                self?.engine.requestAbort()
-                return TranscriptionResult.failure("Transcription timed out after \(Int(timeout))s")
+            group.addTask {
+                do { try await Task.sleep(for: .seconds(timeout)) } catch { return .cancelled }
+                return .failure("Transcription timed out after \(Int(timeout))s")
             }
-            let first = await group.next() ?? nil
+            let first = await group.next()
             group.cancelAll()
             return first ?? .failure("Transcription produced no result")
         }
@@ -105,14 +110,14 @@ public final class TranscriptionService: @unchecked Sendable {   // engine is NS
     /// Cloud transcription via OpenRouter, then the SAME deterministic post-processing
     /// the local path uses (vocabulary replacements, hallucination strip, punctuation).
     /// The API key is read from the Keychain at point of use.
-    private func transcribeCloud(samples: [Float], settings: AppSettings) async -> TranscriptionResult {
+    private func transcribeCloud(samples: [Float], settings: AppSettings, retry: Bool) async -> TranscriptionResult {
         let model = settings.model
         guard let slug = model.openRouterModelId else { return .failure("No cloud model selected.") }
         guard let key = KeychainService.openRouterKey else {
             return .failure("OpenRouter API key not set. Add it in Settings.")
         }
         let language = Self.effectiveLanguage(settings)
-        let result = await cloud.transcribe(samples: samples, modelId: slug, language: language, apiKey: key)
+        let result = await cloud.transcribe(samples: samples, modelId: slug, language: language, apiKey: key, retry: retry)
         guard result.success else { return result }
 
         let cleaned = TextPostProcessor.process(segments: [result.text], replacements: Self.replacements(settings))
@@ -157,7 +162,7 @@ public final class TranscriptionService: @unchecked Sendable {   // engine is NS
         guard settings.useCustomVocabulary else { return nil }
         let lang = language ?? Self.effectiveLanguage(settings)
         guard lang == "en" else { return nil }
-        let terms = settings.customVocabulary ?? DefaultVocabulary.codingTerms
+        let terms = Self.prioritizedTerms(settings.customVocabulary ?? DefaultVocabulary.codingTerms)
         if terms.isEmpty { return DefaultVocabulary.promptContext }
         var kept = Array(terms.prefix(80))
         var prompt = Self.assemblePrompt(terms: kept)
@@ -179,6 +184,17 @@ public final class TranscriptionService: @unchecked Sendable {   // engine is NS
             Log.debug("Vocabulary prompt trimmed to \(kept.count)/\(terms.count) terms (\(tokens) tokens)")
         }
         return prompt
+    }
+
+    static func prioritizedTerms(_ terms: [String]) -> [String] {
+        let defaults = Set(DefaultVocabulary.codingTerms.map { $0.lowercased() })
+        var seen = Set<String>(), personal = [String](), starter = [String]()
+        for term in terms {
+            let word = term.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !word.isEmpty, seen.insert(word.lowercased()).inserted else { continue }
+            if defaults.contains(word.lowercased()) { starter.append(word) } else { personal.append(word) }
+        }
+        return personal + starter
     }
 
     public static func assemblePrompt(terms: [String]) -> String {

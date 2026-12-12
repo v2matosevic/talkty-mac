@@ -11,9 +11,9 @@ struct OnboardingView: View {
 
     private struct Step { let n: Int; let title: String; let detail: String }
     private var steps: [Step] {
-        [Step(n: 1, title: "Download a model", detail: "Open Settings and download a Whisper model. Large v3 Turbo is the all-round pick; Base is fine for quick notes."),
+        [Step(n: 1, title: "Download a model", detail: "In Settings, choose Large v3 Turbo or Base for quick English notes."),
          Step(n: 2, title: "Press \(hotkey) anywhere", detail: "From any app, press your shortcut and start speaking. Esc cancels."),
-         Step(n: 3, title: "Press again to finish", detail: "Your speech is transcribed on-device and copied to the clipboard, or pasted at the cursor with auto-paste on. Hover the pill and tap ✦ to turn a take into a coding-agent prompt.")]
+         Step(n: 3, title: "Press again to finish", detail: "Talkty copies your words. Change the destination in the main window.")]
     }
 
     var body: some View {
@@ -21,7 +21,7 @@ struct OnboardingView: View {
             VStack(spacing: 6) {
                 Image(systemName: "waveform").font(.system(size: 30)).foregroundStyle(Theme.purple)
                 Text("Welcome to Talkty").font(.system(size: 20, weight: .semibold)).foregroundStyle(Theme.textPrimary)
-                Text("Private, on-device speech to text.").font(.system(size: 13)).foregroundStyle(Theme.textMuted)
+                Text("Speech to text, local by default.").font(.system(size: 13)).foregroundStyle(Theme.textMuted)
             }
             .frame(maxWidth: .infinity).padding(.vertical, 28)
             .background(Theme.purple.opacity(0.08))
@@ -36,6 +36,7 @@ struct OnboardingView: View {
                         VStack(alignment: .leading, spacing: 2) {
                             Text(step.title).font(.system(size: 14, weight: .medium)).foregroundStyle(Theme.textPrimary)
                             Text(step.detail).font(.system(size: 12)).foregroundStyle(Theme.textMuted)
+                                .fixedSize(horizontal: false, vertical: true)
                         }
                     }
                 }
@@ -70,7 +71,7 @@ struct AboutView: View {
             }
             Text("Talkty").font(.system(size: 24, weight: .semibold)).foregroundStyle(Theme.textPrimary)
             Text("Version \(version)").font(.system(size: 13)).foregroundStyle(Theme.textMuted)
-            Text("Local speech-to-text powered by Whisper.\nFast, private, and fully on-device.")
+            Text("Local speech-to-text powered by Whisper.\nCloud transcription is optional.")
                 .multilineTextAlignment(.center)
                 .font(.system(size: 13)).foregroundStyle(Theme.textMuted)
                 .padding(.horizontal, 30)

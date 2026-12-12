@@ -20,6 +20,10 @@ final class AppState: ObservableObject {
     @Published var audioLevel: Float = 0
     @Published var elapsed: TimeInterval = 0
     @Published var lastText: String = ""
+    var stopMicTest: (() -> Void)?
+    @Published var destination: DraftDestination?
+    @Published var commandMode = false
+    @Published var applied = AppSettings()
     @Published var modelLoaded = false
     @Published var statusText = "Ready"
     @Published var updateAvailable: UpdateInfo? = nil

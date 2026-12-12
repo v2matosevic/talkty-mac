@@ -67,7 +67,7 @@ cat > "$APP/Contents/Info.plist" <<PLIST
     <key>NSPrincipalClass</key><string>NSApplication</string>
     <key>NSHighResolutionCapable</key><true/>
     <key>NSMicrophoneUsageDescription</key>
-    <string>Talkty transcribes your speech to text entirely on your device. Audio never leaves your Mac.</string>
+    <string>Talkty records speech for dictation. Local models process it on this Mac. Choosing a cloud model sends audio to OpenRouter.</string>
 </dict>
 </plist>
 PLIST

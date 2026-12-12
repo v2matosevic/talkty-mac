@@ -19,8 +19,8 @@ struct OverlayView: View {
                 .monospacedDigit()
                 .lineLimit(1)
                 .truncationMode(.tail)
-                .frame(maxWidth: state.recordingState == .failed ? 150 : nil)
-                .fixedSize(horizontal: state.recordingState != .failed, vertical: true)
+                .frame(maxWidth: 150)
+                .fixedSize(horizontal: false, vertical: true)
             PromptToggle(state: state)
         }
         .padding(.horizontal, 14)
@@ -36,13 +36,14 @@ struct OverlayView: View {
                 .strokeBorder(Color.white.opacity(0.12), lineWidth: 1)
         )
         .fixedSize()
-        .help(state.recordingState == .listening ? "Esc cancels" : "")
+        .help(state.recordingState == .listening ? "Esc cancels" : state.statusText)
     }
 
     private var label: String {
         switch state.recordingState {
         case .transcribing: return state.promptingMode ? "Prompting…" : "···"
-        case .copied: return "Copied"
+        case .copied: return state.statusText
+        case .listening where state.commandMode: return "Command " + state.elapsedDisplay
         case .cancelled: return "Cancelled"
         case .failed: return state.statusText
         default: return state.elapsedDisplay
@@ -68,7 +69,7 @@ private struct PromptToggle: View {
 
     /// Only meaningful while a take is in progress (you arm it before stopping).
     private var togglable: Bool {
-        state.recordingState == .listening || state.recordingState == .transcribing
+        !state.commandMode && state.recordingState == .listening
     }
     private var revealed: Bool { togglable && (state.overlayHovering || state.promptingMode) }
 

@@ -1,4 +1,4 @@
-import Foundation
+import AppKit
 @testable import TalktyKit
 
 // Minimal zero-dependency test harness (no XCTest — runs under Command Line Tools).
@@ -14,7 +14,9 @@ func eq<T: Equatable>(_ a: T, _ b: T, _ name: String) {
 
 // MARK: ClipboardService snapshot/restore (all pasteboard types survive a round-trip)
 do {
-    let cb = ClipboardService()
+    let board = NSPasteboard.withUniqueName()
+    defer { board.releaseGlobally() }
+    let cb = ClipboardService(pasteboard: board)
     cb.setText("CLIPBOARD-MARKER")
     let snap = cb.snapshotItems()
     check(!snap.isEmpty, "clipboard snapshot captures items")
@@ -309,6 +311,12 @@ check(!ModelCatalog.spec(for: "small.en").multilingual, "small.en is English-onl
 eq(Languages.resolve(requested: "auto", model: ModelCatalog.spec(for: "tiny.en")), "en", "auto→en on English model")
 eq(Languages.resolve(requested: "hr", model: ModelCatalog.spec(for: "large-v3-turbo")), "hr", "hr stays on multilingual")
 
+do { try await parityTests() } catch { check(false, "parity checks", String(describing: error)) }
+
 // MARK: Report
 print("\n\(passed) passed, \(failures) failed")
+if ProcessInfo.processInfo.environment["TALKTY_CHECK_WHISPER"] == "1" {
+    fflush(stdout)
+    _exit(failures == 0 ? 0 : 1)  // Same ggml Metal teardown as smoke.
+}
 exit(failures == 0 ? 0 : 1)

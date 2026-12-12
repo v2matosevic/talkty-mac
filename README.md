@@ -6,10 +6,10 @@
 ![Platform](https://img.shields.io/badge/platform-macOS%2014%2B%20%C2%B7%20Apple%20Silicon-8a8076.svg)
 [![Windows version](https://img.shields.io/badge/also%20on-Windows-0a0a0a.svg)](https://github.com/v2matosevic/Talkty)
 
-**Local speech-to-text for macOS, powered by Whisper.** Press a global hotkey,
-speak, and your words land on the clipboard (and optionally type themselves at the
-cursor). Everything runs on your Mac. No account, no internet, no telemetry. Free
-and open source.
+**Local speech-to-text for macOS, powered by Whisper.** Press Option+Q,
+speak, then press it again. Talkty can copy your words, paste them at the cursor,
+save them in History or add them to a Hephaestus draft. Local dictation works
+offline without an account.
 
 ![Talkty, the floating recording pill turning speech into text](./docs/assets/hero.png)
 
@@ -17,42 +17,46 @@ and open source.
 > **[Talkty](https://github.com/v2matosevic/Talkty)** (.NET, CUDA and Vulkan
 > acceleration). Same idea, built the right way for each platform.
 
-This is a native Apple Silicon rebuild of the original Windows app: Metal
-accelerated, menu-bar resident, fully on-device. Audio never leaves your Mac.
+Talkty runs in the menu bar on Apple Silicon. The default local model uses
+whisper.cpp with Metal. Cloud transcription and Prompting are optional.
 
----
+## Recording
 
-## Why
+- Press Esc to discard a recording or cancel transcription and Prompting.
+- During pauses, Talkty can start transcribing the entire recording locally.
+  It stops obsolete work when you resume speaking. It uses an early result only
+  if the final processed audio matches every sample.
+- Turn on beam search in Settings to compare five alternatives during local
+  decoding. This takes longer and may help with ambiguous speech. The faster
+  single-pass decoder remains the default.
+- In English, personal vocabulary takes priority over starter terms. You can
+  edit spelling replacements in Settings.
+- Talkty can lower other audio while you speak and boost a quiet microphone.
+  After 15 idle minutes it can free the model and reload it as you start speaking.
+- Search History for the final text or the original words of a prompted take.
+  Clicking an entry copies it. The last 50 entries are stored as plain text in
+  `~/Library/Application Support/Talkty/history.json`, including commands and
+  dictation sent to drafts. Local diagnostic logs record timing and errors.
 
-Most dictation tools send your microphone to someone else's server. That is a hard
-no for a lot of what people say out loud: client work, half-formed ideas, anything
-private. Talkty does the opposite. Whisper runs locally with Metal (and optionally
-the Neural Engine), the audio is discarded the moment it becomes text, and nothing
-leaves the device unless you deliberately turn on a cloud feature.
+## Destinations and voice commands
 
----
+Click the destination below the model name to select an open Hephaestus agent
+draft. Talkty remembers the choice until you switch back or quit. It adds the
+complete text for review without changing the clipboard or sending a turn.
+Choose the regular output at the top to return to the clipboard, cursor or
+History behavior configured in Settings.
 
-## Features
+If ADE cannot verify delivery, reopen the destination picker to retry or discard
+the saved copy. Talkty encrypts pending copies in `CaptureOutbox` with a separate
+Keychain key. Retrying preserves the original operation and destination even if
+you selected another agent. Clearing History leaves these copies in place.
 
-- **100% local.** whisper.cpp with Metal on Apple Silicon. Nothing leaves the device.
-- **Fast.** Real-time factor around 0.01 to 0.1 on an M-series GPU. An 11 second clip
-  transcribes in about 0.1 seconds.
-- **Menu-bar app.** Press the hotkey from anywhere. A floating pill shows the live waveform.
-- **Paste at the cursor.** Optionally inserts text right where you are typing, via
-  the clipboard and a synthesized Cmd+V, so editors and terminals get exactly the
-  text. Esc cancels a take at any point.
-- **Recording volume ducking.** Fades background audio down while you speak, then back up.
-- **Quiet-mic friendly.** Boost-only auto-gain levels each take before transcription,
-  and a mic input volume slider lives in Settings.
-- **Clean output.** Re-joins false sentence breaks, strips Whisper hallucinations
-  (like "Thanks for watching" and `[MUSIC]`), and applies a custom coding vocabulary.
-- **In-app model manager.** Download Whisper models (Fast, Balanced, Accurate) with resume.
-- **Light when idle.** The model's memory is freed after 15 minutes without
-  dictation and reloads while you speak.
-- **Cloud transcription** *(opt-in)*. Route a take through OpenRouter models for extra
-  accuracy. Local stays the default.
-- **Prompting mode** *(opt-in)*. Turn a dictation into a structured prompt for a coding
-  AI agent before it hits the clipboard.
+Voice commands are off by default. With a compatible local Hermes voice service
+running, enable them in Settings and press Option+W to start and again to stop.
+Hermes receives the text and foreground application name and can run actions
+according to its configuration. Commands bypass Prompting, drafts and paste.
+After an uncertain reply Talkty looks up the receipt once. Check what happened
+before repeating the command yourself.
 
 ![The recording pill in each state: recording, transcribing, copied, and prompting](./docs/assets/pill-states.png)
 
@@ -109,20 +113,19 @@ and falls back to Metal when it is absent. The decoder always runs on Metal.
 
 ## Cloud and Prompting (both opt-in)
 
-Two features trade a little privacy for accuracy or convenience. Both are off by
-default and both run through a single [OpenRouter](https://openrouter.ai) API key
-stored in the **macOS Keychain**, never on disk.
+Both features use one [OpenRouter](https://openrouter.ai) key stored in the
+macOS Keychain. Requests can cost money.
 
-- **Cloud transcription** sends one recording to a hosted model when you select a
-  cloud model in Settings. Local whisper.cpp stays the offline default otherwise.
-- **Prompting** takes the words you just dictated and rewrites them into a clean,
-  structured prompt for a coding agent (Claude Code, Cursor, Codex). It keeps every
-  detail you said and drops the filler. If anything fails, it falls back to your raw
-  transcription. See [docs/PROMPTING.md](./docs/PROMPTING.md) for the design.
+- Selecting a cloud model sends recorded audio to a hosted model. Starting cloud
+  transcription during pauses is a separate opt-in. It can upload audio before
+  you stop and cost an extra request even if you cancel.
+- Click the sparkle while recording to send the transcript to a hosted model
+  that rewrites it as a coding prompt. If refinement fails, Talkty uses your
+  original words. See [Prompting](./docs/PROMPTING.md).
 
 ![Prompting rewrites a rambling dictation into a structured prompt for a coding agent](./docs/assets/prompting.png)
 
-Leave both off and Talkty stays 100% local.
+For offline dictation, use a local model and leave Prompting and voice commands off.
 
 ---
 
@@ -141,7 +144,14 @@ For stable Microphone and Accessibility grants across rebuilds, run
 copies the build into `/Applications`. Open `Package.swift` in Xcode to edit.
 
 Tests run with `.build/debug/TalktyTests` after `swift build` (no Xcode required,
-Command Line Tools plus `cmake` is enough).
+Command Line Tools plus `cmake` is enough). Optional integration checks use
+environment variables on the same test executable.
+
+- `TALKTY_CHECK_WHISPER=1` runs the public JFK sample on an installed Large v3
+  Turbo model and checks cancellation, recovery and exact reuse.
+- `TALKTY_CHECK_ADE=1` reads the installed ADE destination list without staging.
+- `TALKTY_ADE_FIXTURE=/path/to/fixture` tests staging and replay against a running
+  ADE `capture_fixture` example in a fresh isolated directory.
 
 ---
 
@@ -164,7 +174,7 @@ Scripts/             bootstrap, build_whisper, make_app, make_dmg, make_icon, de
 ## Contributing
 
 Issues and pull requests are welcome. Start with [CONTRIBUTING.md](./CONTRIBUTING.md).
-Keep `TalktyKit` UI-agnostic; the app layer owns all windows. Security policy and how
+Keep `TalktyKit` UI-agnostic. The app layer owns all windows. Security policy and how
 to report a vulnerability: [SECURITY.md](./SECURITY.md).
 
 ## License

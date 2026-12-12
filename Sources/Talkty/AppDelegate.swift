@@ -96,8 +96,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if settingsWindow == nil {
             settingsWindow = SettingsWindowController(settings: settings, state: state, onApply: { [weak self] in
                 guard let self else { return }
-                self.dictation.updateHotkey(self.settings.settings.hotkey)
-                self.dictation.loadModel()
+                self.dictation.applySettings()
                 LoginItemService.setEnabled(self.settings.settings.launchAtLogin)
                 self.dictation.ensureAutoPastePermission()
             })
@@ -145,8 +144,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// destructors (see CLAUDE.md) — the OS reclaims everything.
     func applicationWillTerminate(_ notification: Notification) {
         Log.info("Talkty quitting")
-        dictation.hotkey.unregisterToggle()
-        dictation.transcription.unload()
+        dictation.shutdown()
         settings.save()
         history.flush()   // history writes are async — drain before _exit
         Log.shared.flush()

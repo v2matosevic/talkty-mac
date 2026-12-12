@@ -25,7 +25,7 @@ public final class CloudTranscriber: @unchecked Sendable {
     /// Transient failures (rate limit, gateway hiccup, dropped connection) are retried
     /// once after a short pause instead of failing the take.
     public func transcribe(samples: [Float], modelId: String, language: String,
-                           apiKey: String) async -> TranscriptionResult {
+                           apiKey: String, retry: Bool = true) async -> TranscriptionResult {
         let audioSeconds = Double(samples.count) / Constants.sampleRate
         Log.info("CLOUD transcription: model=\(modelId) audio=\(String(format: "%.1f", audioSeconds))s lang=\(language)")
 
@@ -45,7 +45,7 @@ public final class CloudTranscriber: @unchecked Sendable {
         }
 
         let (first, transient) = await attempt(request)
-        guard !first.success, transient, !Task.isCancelled else { return first }
+        guard retry, !first.success, transient, !Task.isCancelled else { return first }
         Log.warning("Cloud transcription: transient failure (\(first.errorMessage ?? "?")), retrying once")
         try? await Task.sleep(nanoseconds: 800_000_000)
         guard !Task.isCancelled else { return .cancelled }
@@ -87,10 +87,10 @@ public final class CloudTranscriber: @unchecked Sendable {
             }
             guard (200..<300).contains(http.statusCode) else {
                 let transient = http.statusCode == 429 || (500...599).contains(http.statusCode)
-                return (.failure(Self.describeError(http.statusCode, data)), transient)
+                return (.failure(Self.describeError(http.statusCode)), transient)
             }
             guard let text = Self.extractText(data), !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
-                Log.warning("Cloud returned empty/unparseable text: \(Self.preview(data))")
+                Log.warning("Cloud returned empty/unparseable text")
                 return (.failure("Cloud transcription returned no text."), false)
             }
             Log.info("Cloud transcription ok in \(String(format: "%.2f", dur))s, \(text.count) chars")
@@ -118,19 +118,14 @@ public final class CloudTranscriber: @unchecked Sendable {
         return obj["text"] as? String
     }
 
-    private static func describeError(_ status: Int, _ body: Data) -> String {
-        Log.error("OpenRouter HTTP \(status): \(preview(body))")
+    private static func describeError(_ status: Int) -> String {
+        Log.error("OpenRouter HTTP \(status)")
         switch status {
         case 401: return "Invalid OpenRouter API key."
         case 402: return "OpenRouter credits exhausted. Top up your account."
         case 429: return "OpenRouter rate limit hit. Try again shortly."
         default: return "Cloud error \(status)."
         }
-    }
-
-    private static func preview(_ data: Data) -> String {
-        let s = String(decoding: data, as: UTF8.self)
-        return s.count <= 300 ? s : String(s.prefix(300)) + "…"
     }
 
     /// Encodes float PCM samples (-1…1) into a 16-bit mono WAV byte buffer. The local

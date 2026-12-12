@@ -32,11 +32,14 @@ public final class AudioCaptureService: @unchecked Sendable {
 
     public private(set) var isRecording = false
 
-    private let engine = AVAudioEngine()
+    private var engine = AVAudioEngine()
+    private var explicitInput = false
     private let lock = NSLock()
     private var hwSamples: [Float] = []     // mono @ hardware rate
     private var hwSampleRate: Double = 48000
-    private var scratch: [Float] = []       // reused downmix buffer (tap thread only)
+    private var scratch: [Float] = []
+    private var latestLevel: Float = 0
+    private var meterQueued = false
     /// Bumped on every start(). The tap closure captures its generation and a callback
     /// from a retired tap (a buffer still in flight when stop() removed it) is dropped,
     /// so it can never append the previous take's audio to the next one.
@@ -45,30 +48,44 @@ public final class AudioCaptureService: @unchecked Sendable {
     public init() {}
 
     /// Start capturing. `deviceID` selects a specific input (nil = system default).
-    public func start(deviceID: AudioDeviceID? = nil) throws {
-        lock.lock(); hwSamples.removeAll(keepingCapacity: true); lock.unlock()
-
-        let input = engine.inputNode
-        if let deviceID, let unit = input.audioUnit {
-            var dev = deviceID
-            AudioUnitSetProperty(unit, kAudioOutputUnitProperty_CurrentDevice,
-                                 kAudioUnitScope_Global, 0, &dev, UInt32(MemoryLayout<AudioDeviceID>.size))
+    public func start(deviceID: AudioDeviceID? = nil, levelOnly: Bool = false) throws {
+        guard !isRecording else { throw AudioError.alreadyRecording }
+        if explicitInput && deviceID == nil {
+            // A previously pinned audio unit does not follow the system default.
+            engine = AVAudioEngine()
+            explicitInput = false
         }
-
+        let input = engine.inputNode
+        if let deviceID {
+            guard let unit = input.audioUnit else { throw AudioError.unavailable }
+            var dev = deviceID
+            let status = AudioUnitSetProperty(unit, kAudioOutputUnitProperty_CurrentDevice,
+                                              kAudioUnitScope_Global, 0, &dev, UInt32(MemoryLayout<AudioDeviceID>.size))
+            guard status == noErr else { throw AudioError.unavailable }
+            explicitInput = true
+        }
         let format = input.outputFormat(forBus: 0)
+        guard format.sampleRate > 0, format.channelCount > 0 else { throw AudioError.unavailable }
+        lock.lock()
         hwSampleRate = format.sampleRate
-        // Reserve 30 s (~5.8 MB at 48 kHz) instead of 2 minutes; Swift arrays grow
-        // geometrically, so a long dictation costs a couple of reallocations, not a stall.
-        hwSamples.reserveCapacity(Int(hwSampleRate * 30))
-
-        lock.lock(); generation &+= 1; let gen = generation; lock.unlock()
+        hwSamples = []
+        if !levelOnly { hwSamples.reserveCapacity(Int(hwSampleRate * 30)) }
+        generation &+= 1
+        let gen = generation
+        lock.unlock()
         // 2048 frames (~43 ms at 48 kHz): the most audio a stop() can leave in flight.
         input.installTap(onBus: 0, bufferSize: 2048, format: format) { [weak self] buffer, _ in
-            self?.consume(buffer, generation: gen)
+            self?.consume(buffer, generation: gen, levelOnly: levelOnly)
         }
         engine.prepare()
-        try engine.start()
-        isRecording = true
+        do { try engine.start() }
+        catch {
+            input.removeTap(onBus: 0)
+            engine.stop()
+            lock.withLock { generation &+= 1; hwSamples = [] }
+            throw error
+        }
+        lock.withLock { isRecording = true }
         Log.info("Recording started @ \(Int(hwSampleRate)) Hz, \(format.channelCount)ch")
     }
 
@@ -80,12 +97,11 @@ public final class AudioCaptureService: @unchecked Sendable {
         guard isRecording else { return RawTake(samples: [], sampleRate: hwSampleRate) }
         engine.inputNode.removeTap(onBus: 0)
         engine.stop()
-        isRecording = false
 
         // Hand the backing buffer to the take and drop ours: frees the reservation
         // while idle instead of keeping it resident between takes. Retire the tap
         // generation at the same time so a buffer still in flight is dropped.
-        lock.lock(); let mono = hwSamples; hwSamples = []; generation &+= 1; lock.unlock()
+        lock.lock(); isRecording = false; let mono = hwSamples; hwSamples = []; generation &+= 1; lock.unlock()
         Log.info("Recording stopped: \(String(format: "%.2f", Double(mono.count) / hwSampleRate))s raw @ \(Int(hwSampleRate)) Hz")
         return RawTake(samples: mono, sampleRate: hwSampleRate)
     }
@@ -111,28 +127,62 @@ public final class AudioCaptureService: @unchecked Sendable {
         guard isRecording else { return }
         engine.inputNode.removeTap(onBus: 0)
         engine.stop()
-        isRecording = false
-        lock.lock(); hwSamples = []; generation &+= 1; lock.unlock()
+        lock.lock(); isRecording = false; hwSamples = []; generation &+= 1; lock.unlock()
+    }
+
+    private enum AudioError: LocalizedError {
+        case alreadyRecording, unavailable
+        var errorDescription: String? {
+            self == .alreadyRecording ? "Already recording." : "Check the selected microphone."
+        }
+    }
+
+    /// Examine 100 ms RMS windows in place. Copy the full buffer only on a
+    /// pause transition, never on a routine poll or on the real-time tap.
+    func quietTail(windows: Int) -> Bool? {
+        lock.withLock {
+            guard isRecording else { return nil }
+            return Self.hasQuietTail(hwSamples, sampleRate: hwSampleRate, windows: windows)
+        }
+    }
+
+    static func hasQuietTail(_ samples: [Float], sampleRate: Double, windows: Int) -> Bool {
+        let width = Int(sampleRate / 10)
+        guard windows > 0, width > 0, samples.count >= Int(sampleRate) + width * windows else { return false }
+        return samples.withUnsafeBufferPointer { buf in
+            for i in 1...windows {
+                var rms: Float = 0
+                vDSP_rmsqv(buf.baseAddress! + (buf.count - width * i), 1, &rms, vDSP_Length(width))
+                if rms > 0.01 { return false }
+            }
+            return true
+        }
+    }
+
+    func snapshot() -> RawTake {
+        lock.withLock {
+            let copy = hwSamples.withUnsafeBufferPointer { Array($0) }
+            return RawTake(samples: copy, sampleRate: hwSampleRate)
+        }
     }
 
     // MARK: Tap
 
-    private func consume(_ buffer: AVAudioPCMBuffer, generation gen: Int) {
+    private func consume(_ buffer: AVAudioPCMBuffer, generation gen: Int, levelOnly: Bool) {
         guard let channels = buffer.floatChannelData else { return }
         let frames = Int(buffer.frameLength)
         let chCount = Int(buffer.format.channelCount)
-        guard frames > 0 else { return }
+        guard frames > 0, chCount > 0 else { return }
+        lock.lock()
+        guard gen == generation else { lock.unlock(); return }
         var peak: Float = 0
-        if chCount == 1 {
-            // Mono fast path: peak via vDSP, append straight from the tap's channel
-            // data, no intermediate buffer, no per-callback allocation.
-            let src = channels[0]
+        func process(_ src: UnsafePointer<Float>) {
             vDSP_maxmgv(src, 1, &peak, vDSP_Length(frames))
-            lock.lock()
-            if gen == generation { hwSamples.append(contentsOf: UnsafeBufferPointer(start: src, count: frames)) }
-            lock.unlock()
+            if !levelOnly { hwSamples.append(contentsOf: UnsafeBufferPointer(start: src, count: frames)) }
+        }
+        if chCount == 1 {
+            process(channels[0])
         } else {
-            // Downmix into a reused scratch buffer (tap thread only — no races).
             if scratch.count < frames { scratch = [Float](repeating: 0, count: frames) }
             scratch.withUnsafeMutableBufferPointer { dst in
                 for i in 0..<frames {
@@ -140,16 +190,23 @@ public final class AudioCaptureService: @unchecked Sendable {
                     for c in 0..<chCount { sum += channels[c][i] }
                     dst[i] = sum / Float(chCount)
                 }
-            }
-            scratch.withUnsafeBufferPointer { buf in
-                vDSP_maxmgv(buf.baseAddress!, 1, &peak, vDSP_Length(frames))
-                lock.lock()
-                if gen == generation { hwSamples.append(contentsOf: UnsafeBufferPointer(start: buf.baseAddress!, count: frames)) }
-                lock.unlock()
+                process(dst.baseAddress!)
             }
         }
-        let level = min(1, peak)
-        DispatchQueue.main.async { [weak self] in self?.onLevel?(level) }
+        latestLevel = min(1, peak)
+        let enqueue = !meterQueued
+        meterQueued = true
+        lock.unlock()
+        guard enqueue else { return }
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            let level = self.lock.withLock {
+                self.meterQueued = false
+                return self.latestLevel
+            }
+            guard self.generation == gen, self.isRecording else { return }
+            self.onLevel?(level)
+        }
     }
 
     // MARK: Resample
@@ -218,8 +275,14 @@ public final class AudioCaptureService: @unchecked Sendable {
     /// don't have their noise floor amplified into fake speech.
     static func autoGain(_ samples: [Float], targetPeak: Float = 0.9, maxGain: Float = 10) -> (samples: [Float], gain: Float) {
         guard samples.count > 16 else { return (samples, 1) }
-        var magnitudes = [Float](repeating: 0, count: samples.count)
-        vDSP_vabs(samples, 1, &magnitudes, 1, vDSP_Length(samples.count))
+        // Extra silence must not shift the percentile (and every scaled
+        // sample) between a pause and stop. Measure up to the last active
+        // window, but apply gain to ALL audio before the real silence trim.
+        // On very quiet mics use the entire take as before.
+        let end = voicedEnd(samples)
+        let count = end > 0 ? end : samples.count
+        var magnitudes = [Float](repeating: 0, count: count)
+        vDSP_vabs(samples, 1, &magnitudes, 1, vDSP_Length(count))
         vDSP_vsort(&magnitudes, vDSP_Length(magnitudes.count), 1)
         let reference = magnitudes[Int(Float(magnitudes.count - 1) * 0.995)]
         guard reference > 1e-5 else { return (samples, 1) }   // dead air — nothing to level
@@ -235,30 +298,36 @@ public final class AudioCaptureService: @unchecked Sendable {
 
     // MARK: Silence trim (RMS, 100 ms window, 0.01 threshold, 200 ms margin)
 
+    private static let window = 1600
+    private static func voiced(_ samples: [Float], _ range: Range<Int>) -> Bool {
+        samples.withUnsafeBufferPointer { buf in
+            var rms: Float = 0
+            vDSP_rmsqv(buf.baseAddress! + range.lowerBound, 1, &rms, vDSP_Length(range.count))
+            return rms > 0.01
+        }
+    }
+
+    static func voicedEnd(_ samples: [Float]) -> Int {
+        // Anchor at zero. Include a final partial window: the last syllable
+        // can arrive after a pause, just before stop.
+        var end = samples.count
+        while end > 0 {
+            let previous = ((end - 1) / window) * window
+            if voiced(samples, previous..<end) { break }
+            end = previous
+        }
+        return end
+    }
+
     static func trimSilence(_ samples: [Float]) -> [Float] {
-        let window = 1600           // 100 ms @ 16 kHz
-        let threshold: Float = 0.01
-        let margin = 3200           // 200 ms
+        let margin = 3200
         guard samples.count > window else { return samples }
-
-        func rms(_ range: Range<Int>) -> Float {
-            var sum: Float = 0
-            for i in range { sum += samples[i] * samples[i] }
-            return (sum / Float(range.count)).squareRoot()
-        }
-
-        var firstVoiced = -1, lastVoiced = -1
-        var i = 0
-        while i + window <= samples.count {
-            if rms(i..<(i + window)) > threshold {
-                if firstVoiced < 0 { firstVoiced = i }
-                lastVoiced = i + window
-            }
-            i += window
-        }
-        if firstVoiced < 0 { return samples }   // all quiet — leave as-is
-        let start = max(0, firstVoiced - margin)
-        let end = min(samples.count, lastVoiced + margin)
-        return Array(samples[start..<end])
+        let end = voicedEnd(samples)
+        guard end > 0 else { return samples }
+        var start = 0
+        while start < end && !voiced(samples, start..<min(start + window, end)) { start += window }
+        start = max(0, start - margin)
+        let stop = min(samples.count, end + margin)
+        return start == 0 && stop == samples.count ? samples : Array(samples[start..<stop])
     }
 }

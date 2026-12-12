@@ -54,6 +54,16 @@ public final class AutoPasteService: @unchecked Sendable {   // main-thread conf
         return false
     }
 
+    @MainActor
+    public func waitForPaste() async -> Bool {
+        let watched: NSEvent.ModifierFlags = [.command, .option, .control, .shift]
+        for _ in 0..<60 {
+            if NSEvent.modifierFlags.intersection(watched).isEmpty { return true }
+            do { try await Task.sleep(for: .milliseconds(10)) } catch { return false }
+        }
+        return false
+    }
+
     /// Insert `text` at the cursor in the frontmost app.
     ///
     /// `keepOnClipboard` is what the clipboard should hold once the insert has settled:
@@ -83,9 +93,7 @@ public final class AutoPasteService: @unchecked Sendable {   // main-thread conf
             Log.error("Auto-paste: couldn't write the pasteboard")
             return .failed
         }
-        if !waitForModifiersRelease() {
-            Log.warning("Auto-paste: hotkey modifiers still held — pasting anyway")
-        }
+        let generation = NSPasteboard.general.changeCount
         guard postCommandV() else {
             Log.error("Auto-paste: failed to create ⌘V events")
             return .failed
@@ -98,7 +106,7 @@ public final class AutoPasteService: @unchecked Sendable {   // main-thread conf
             self.pendingRestore = nil
             // Only touch the clipboard if it still holds OUR paste text. If the user (or
             // anything else) copied something newer in the meantime, leave it alone.
-            guard self.clipboard.getText() == text else {
+            guard NSPasteboard.general.changeCount == generation else {
                 Log.debug("Auto-paste: clipboard changed since paste, leaving it")
                 return
             }
@@ -126,7 +134,7 @@ public final class AutoPasteService: @unchecked Sendable {   // main-thread conf
 
     /// A restore queued by the previous paste hasn't fired yet (two takes back-to-back):
     /// run it now so the snapshot we're about to take is the real clipboard, not our text.
-    private func flushPendingRestore() {
+    public func flushPendingRestore() {
         guard let timer = pendingRestore else { return }
         pendingRestore = nil
         timer.fire()

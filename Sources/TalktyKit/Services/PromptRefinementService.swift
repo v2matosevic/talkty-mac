@@ -201,7 +201,7 @@ public final class PromptRefinementService: @unchecked Sendable {
             let (data, response) = try await session.data(for: request)
             guard let http = response as? HTTPURLResponse else { return .failed }
             guard (200..<300).contains(http.statusCode) else {
-                Log.warning("Refinement '\(model)' HTTP \(http.statusCode): \(preview(data))")
+                Log.warning("Refinement '\(model)' HTTP \(http.statusCode)")
                 switch http.statusCode {
                 case 401: return .fatal("Prompting failed: invalid OpenRouter API key.")
                 case 402: return .fatal("Prompting failed: OpenRouter credits exhausted.")
@@ -239,10 +239,5 @@ public final class PromptRefinementService: @unchecked Sendable {
               let choice = choices.first else { return (nil, nil) }
         let message = choice["message"] as? [String: Any]
         return (message?["content"] as? String, choice["finish_reason"] as? String)
-    }
-
-    private func preview(_ data: Data) -> String {
-        let s = String(decoding: data, as: UTF8.self)
-        return s.count <= 200 ? s : String(s.prefix(200)) + "…"
     }
 }

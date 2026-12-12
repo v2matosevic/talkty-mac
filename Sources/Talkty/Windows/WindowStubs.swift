@@ -52,7 +52,7 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
     private let models = ModelManager()
 
     init(settings: SettingsStore, state: AppState, onApply: @escaping () -> Void) {
-        vm = SettingsViewModel(store: settings, onApply: onApply)
+        vm = SettingsViewModel(store: settings, state: state, onApply: onApply)
         window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 440, height: 720),
                           styleMask: [.titled, .closable, .fullSizeContentView],
                           backing: .buffered, defer: false)
@@ -81,7 +81,10 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
     }
 
     // Stop the permission watch whenever the window closes (Save/Cancel/X all route here).
-    func windowWillClose(_ notification: Notification) { vm.stopPermissionWatch() }
+    func windowWillClose(_ notification: Notification) {
+        vm.cancel()
+        vm.stopPermissionWatch()
+    }
 }
 
 @MainActor

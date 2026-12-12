@@ -31,9 +31,14 @@ struct SettingsView: View {
 
     private var footer: some View {
         HStack {
+            let conflict = vm.draft.voiceCommands && vm.draft.hotkey == HotkeyConfig(keyCode: 13, modifiers: .option)
+            if conflict {
+                Text("Choose a different dictation shortcut. ⌥W runs commands.")
+                    .font(.system(size: 11)).foregroundStyle(Theme.orange)
+            }
             Spacer()
             SecondaryButton(title: "Cancel") { vm.cancel(); onCancel() }
-            PrimaryButton(title: "Save") { vm.save(); onSave() }
+            PrimaryButton(title: "Save") { vm.save(); onSave() }.disabled(conflict)
         }
         .padding(.horizontal, 20).padding(.vertical, 14)
         .background(Theme.card.opacity(0.5))
@@ -266,6 +271,13 @@ struct SettingsSections: View {
                     Divider().background(Theme.border)
                     CheckRow(label: "Metal GPU acceleration", isOn: $vm.draft.useGPU,
                              subtitle: "Recommended on Apple Silicon")
+                    if vm.draft.model.isCloud {
+                        CheckRow(label: "Start cloud transcription during pauses", isOn: $vm.draft.earlyCloudTranscription,
+                                 subtitle: "May upload audio before you stop, even if you cancel. Can cost one extra request per take.")
+                    } else {
+                        CheckRow(label: "Higher accuracy (beam search)", isOn: $vm.draft.enhancedDecoding,
+                                 subtitle: "Compares five alternatives locally. May catch more details and takes longer.")
+                    }
                     CheckRow(label: "Free memory when idle", isOn: $vm.draft.unloadModelWhenIdle,
                              subtitle: "Unloads the model after 15 minutes without dictation; it reloads while you speak")
                 }
@@ -352,6 +364,8 @@ struct SettingsSections: View {
                         }.buttonStyle(.plain)
                     }
                     Divider().background(Theme.border)
+                    CheckRow(label: "Hermes voice commands (⌥W)", isOn: $vm.draft.voiceCommands,
+                             subtitle: "Press once to start and again to stop. Sends text to the local Hermes voice service, which can run actions. Never pastes.")
                     CheckRow(label: "Push-to-talk", isOn: $vm.draft.pushToTalk,
                              subtitle: "Hold the key to record, release to stop (vs. press to toggle)")
                 }
