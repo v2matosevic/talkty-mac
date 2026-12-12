@@ -2,7 +2,8 @@
 
 Native macOS rebuild of Talkty (originally a Windows WPF app). Local, private
 speech-to-text: press a global hotkey, speak, get text on the clipboard and
-optionally auto-pasted at the cursor. Everything runs on-device via whisper.cpp.
+optionally auto-pasted at the cursor. The default runs on-device via whisper.cpp.
+Cloud transcription, Prompting, Hephaestus drafts and Hermes commands are optional.
 
 ## Stack
 
@@ -13,7 +14,7 @@ optionally auto-pasted at the cursor. Everything runs on-device via whisper.cpp.
   ML** too (`WHISPER_COREML` + fallback): if a per-model encoder `.mlmodelc` sits next
   to the `.bin`, the encode pass runs on the **Neural Engine**; otherwise it falls back
   to Metal. Apple Silicon only.
-- Min deployment target **macOS 14**. Dev machine is an M5 / macOS 26.
+- Min deployment target **macOS 14**. The 1.6.0 local install was tested on macOS 27.
 
 ## Layout
 
@@ -42,6 +43,7 @@ Scripts/
 ```bash
 Scripts/bootstrap.sh                 # one-time: vendor + build whisper (needs cmake)
 swift build                          # build everything
+.build/debug/TalktyTests             # isolated pasteboard and stub paste events
 .build/debug/smoke <model.bin> <audio.wav> [lang]   # engine smoke test
 # smoke benchmark knobs: TALKTY_RUNS=<n> (median-of-n, warm pass first),
 #                        TALKTY_AUDIO_CTX=<n> (encoder window override)
@@ -49,14 +51,17 @@ swift build                          # build everything
 
 **Release order:** `version.json` is the update feed read from `main`, so bump it only
 AFTER the GitHub release is published. Tag `vX.Y.Z` first (the scripts stamp the
-version from the tag), let the Release workflow build the DMG and publish, then bump
-the feed. Test hooks from the signed bundle: `Talkty --type-text "hi" 3`,
+version from the tag). The Release workflow creates a draft. Verify CI and the DMG,
+publish the draft as Latest, then update and verify the feed on main.
+Test hooks from the signed bundle: `Talkty --type-text "hi" 3`,
 `Talkty --key 12 option` (⌥Q), `Talkty --key 53` (Esc). They are for a human-run
 script; never drive the owner's live desktop with them.
 
-`brew install cmake` is required for the whisper build. Xcode is optional —
-open `Package.swift` in it to edit; the runnable `.app` is assembled by a
-script and ad-hoc signed (no Apple Developer account needed).
+The whisper build requires CMake (`brew install cmake`). Xcode is optional.
+For local updates, quit Talkty between takes and use `Scripts/make_app.sh release --install`.
+This preserves an installed Apple Development signing identity. Replacing it with
+the public ad hoc build can invalidate Accessibility even when the switch is on.
+See [1.6.0 signing and recovery](docs/REBUILD.md#auto-paste-recovery).
 
 **SDK gotcha (CLT-only machines, since the macOS 27 SDK):** SwiftUI's `@State` is
 now a compiler macro (`SwiftUIMacros`) that only Xcode ships, so `swift build` of the
@@ -137,7 +142,8 @@ and the tests build fine either way.
   `" " + text`, then the clipboard is rewritten to the clean text after
   `pasteSettleDelay`; with copy-to-clipboard off the previous pasteboard items are
   restored instead. `autoPasteMethod=type` (defaults) is the per-character keystroke
-  fallback, newlines flattened. Test either path: `Talkty --type-text "hi" 3`.
+  fallback, newlines flattened. Check the installed app's `Logs/latest.log` after
+  an owner-run take. The paste log confirms dispatch only.
 - Hotkey default Alt+Q (configurable); ESC cancels during recording.
 - Storage: `~/Library/Application Support/Talkty/` (settings.json, history.json,
   Logs/, Models/). History capped at 50.

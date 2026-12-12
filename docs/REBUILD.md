@@ -343,3 +343,97 @@ trimmed prompt (220/223 tokens) transcribes the synthetic clip cleanly; the
 installed 1.5.0 launches, registers ⌥Q, loads the model in 1.6 s. **Not verified
 live:** Esc mid-transcription, the idle unload/reload cycle, the failure pill.
 Those need real takes.
+
+## 1.6.0 for macOS (2026-12-12)
+
+[Release v1.6.0](https://github.com/v2matosevic/talkty-mac/releases/tag/v1.6.0)
+contains the dictation changes in `313f542` and the permission and installer
+fixes in `5ea373c`. After publication, `fdf6631` updated `version.json` on
+main. The raw feed and GitHub Latest both returned 1.6.0.
+
+### Auto-paste recovery
+
+The local update changed the signing identity. macOS still showed Talkty
+enabled in Accessibility, but its saved permission referred to the previous
+signature. Recording and transcription worked. The clipboard received the
+text, but macOS denied the permission needed to send Command+V. A previously
+dismissed hint hid the reason.
+
+Talkty now checks access at launch when auto-paste is enabled and again at
+insertion. A denied paste clears continuation spacing and shows an orange
+warning with the manual paste shortcut or a pointer to History. Granting
+access applies to the next take. Talkty never replays a blocked paste.
+
+1. Check `~/Library/Application Support/Talkty/Logs/latest.log` for the
+   current build, auto-paste setting and most recent paste result. The launch
+   permission line can predate a later grant. If Talkty skipped a paste after
+   an app switch or held modifier, keep the target app active and release
+   the shortcut. That case needs no permission reset.
+2. For an Accessibility denial, check Settings > Behavior in Talkty. If the
+   macOS switch is already on, look for a signing mismatch in the system log.
+
+   ```sh
+   codesign --verify --strict --deep /Applications/Talkty.app
+   codesign -d -r- /Applications/Talkty.app
+   /usr/bin/log show --last 10m --style compact --predicate 'process == "tccd" AND eventMessage CONTAINS "hr.version2.talkty" AND eventMessage CONTAINS "Failed to match existing code requirement"'
+   ```
+
+3. If the mismatch names `kTCCServiceAccessibility`, quit Talkty between
+   takes. Remove the stale entry in System Settings or use the scoped reset
+   below. This clears only Talkty's Accessibility decision. It leaves the
+   microphone permission intact and requires a fresh approval from the user.
+
+   ```sh
+   tccutil reset Accessibility hr.version2.talkty
+   open /Applications/Talkty.app
+   ```
+
+4. Enable the current copy under System Settings > Privacy & Security >
+   Accessibility. Have the user dictate a short phrase in the intended
+   window and check that it appears once. Do not send test keystrokes to
+   a live desktop.
+
+### Local installation and release checks
+
+For source installs, quit the idle app and run `Scripts/make_app.sh release --install`.
+The installer verifies the new signature and reuses an existing Apple
+Development identity. It blocks an ad hoc downgrade from a certificate-signed
+copy. Set `TALKTY_SIGN_ID` only for an intentional certificate choice.
+The public 1.6.0 DMG uses ad hoc signing. Keep local builds on the same
+certificate across updates.
+
+- A disposable install rejected an ad hoc replacement and retained the old
+  binary. The signed update then satisfied the original signing requirement.
+  The installed app preserved settings apart from its launch counter, model
+  inventory and all 50 history entries. Login remained enabled.
+- After approval, macOS allowed Accessibility and event posting for the
+  installed process. Talkty logged four consecutive paste attempts as
+  inserted, including a continuation. These logs confirm event dispatch.
+  The receiving window was not observed.
+- The standard suite passed 176 checks, including permission loss, recovery,
+  clipboard restoration and revocation on a private pasteboard. Running
+  `TALKTY_CHECK_WHISPER=1 TALKTY_CHECK_ADE=1 .build/debug/TalktyTests`
+  passed 181 checks with the public speech sample on Metal and read-only
+  destination discovery. Offscreen rendering confirmed the two-line warning fit.
+- [CI](https://github.com/v2matosevic/talkty-mac/actions/runs/48971541943),
+  [Release](https://github.com/v2matosevic/talkty-mac/actions/runs/48971542307)
+  and [feed CI](https://github.com/v2matosevic/talkty-mac/actions/runs/48971826020)
+  passed. The downloaded DMG passed `hdiutil verify`. Its arm64 app, signature,
+  version and Applications link were checked. The public file matched the
+  draft SHA-256 `05ffd41e76146aba01ae5b5895dc70366618ca9cbc4f8995a2cc466258034eb2`.
+
+### Recording and delivery
+
+`EarlyTranscription` checks for pauses every 150 ms. Local decoding can start
+after 400 ms of quiet, up to three times per take. Optional early cloud
+transcription allows one request after 800 ms and can incur an extra charge.
+Resumed speech cancels stale work. Only a successful, nonempty result for
+the exact final samples can be reused. English prompts prioritize personal
+terms. Five-beam decoding is optional.
+
+The controller keeps each take's settings and destination. Before pasting,
+it waits for modifiers to clear and checks the foreground process against
+the one at stop. This cannot distinguish two tabs in the same process.
+Hephaestus draft delivery and Hermes voice commands bypass ordinary paste.
+See [destinations and voice commands](../README.md#destinations-and-voice-commands)
+for retry behavior, local storage and command receipts.
