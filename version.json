@@ -1,5 +1,5 @@
 {
-  "version": "1.6.0",
+  "version": "2.0.1",
   "download_url": "https://github.com/v2matosevic/talkty-mac/releases/latest",
-  "release_notes": "Talkty checks Accessibility at launch when auto-paste is on. If an update removes access, the recording window explains how to paste manually. Enable Talkty in System Settings > Privacy & Security > Accessibility to restore auto-paste. Local dictation can start transcribing during pauses. History searches your original words and the finished prompt. You can also send text to a Hephaestus draft or opt in to Hermes voice commands."
+  "release_notes": "Talkty 2 adds Turbo Q5, starred history, spelling corrections and manual retries. Record while a model loads. New downloads are verified, and auto-paste checks the destination and clipboard. Before upgrading from 1.x, export any history you want to keep separately. The first history change encrypts the archive. Older versions can overwrite it."
 }
