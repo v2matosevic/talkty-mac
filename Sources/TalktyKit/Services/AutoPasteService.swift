@@ -22,6 +22,28 @@ public final class AutoPasteService: @unchecked Sendable {   // main-thread conf
     /// Outcome of an insert attempt, so the caller can react (notify / fall back to clipboard).
     public enum Result: Equatable { case pasted, needsPermission, failed }
 
+    public enum SkipReason: String, Sendable {
+        case noTarget = "No destination"
+        case ownWindow = "Talkty is active"
+        case clipboard = "Clipboard changed"
+        case app = "App changed"
+        case window = "Window changed"
+        case modifiers = "Shortcut still held"
+    }
+
+    /// Classify the interruption without logging window names or clipboard data.
+    public static func skipReason(modifiersReleased: Bool, clipboardUnchanged: Bool,
+                                  pid: pid_t?, currentPID: pid_t?, ownPID: pid_t,
+                                  window: CGWindowID?, currentWindow: CGWindowID?) -> SkipReason? {
+        guard clipboardUnchanged else { return .clipboard }
+        guard modifiersReleased else { return .modifiers }
+        guard let pid else { return .noTarget }
+        guard pid == currentPID else { return .app }
+        guard pid != ownPID else { return .ownWindow }
+        guard window == currentWindow else { return .window }
+        return nil
+    }
+
     public enum Method: String, Sendable { case paste, type }
 
     /// How long a target app gets to read the pasteboard after ⌘V before we put the

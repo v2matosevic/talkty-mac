@@ -73,6 +73,19 @@ MainActor.assumeIsolated {
         exit(0)
     }
 
+    // Check before constructing the delegate or logger: even a second direct
+    // binary launch must not touch the live profile or replace latest.log.
+    let ownership: InstanceLock
+    do {
+        guard let lock = try InstanceLock() else {
+            print("Talkty is already running.")
+            return
+        }
+        ownership = lock
+    } catch {
+        FileHandle.standardError.write(Data("Talkty could not lock its profile: \(error)\n".utf8))
+        exit(1)
+    }
     let app = NSApplication.shared
     // An accessory app has no storyboard-provided Edit menu. Install the
     // standard responder actions for search, vocabulary and secure fields.
@@ -89,5 +102,5 @@ MainActor.assumeIsolated {
     let delegate = AppDelegate()
     app.delegate = delegate
     app.setActivationPolicy(.accessory)
-    app.run()
+    withExtendedLifetime(ownership) { app.run() }
 }

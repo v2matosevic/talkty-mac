@@ -9,6 +9,49 @@ func versionTwoTests() async throws {
     try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
     defer { try? FileManager.default.removeItem(at: directory) }
 
+    let ownershipURL = directory.appendingPathComponent("profile.lock")
+    var owner = try InstanceLock(at: ownershipURL)
+    check(owner != nil, "first Talkty can acquire a profile")
+    check(try InstanceLock(at: ownershipURL) == nil, "duplicate Talkty cannot write the active profile")
+    owner = nil
+    check(try InstanceLock(at: ownershipURL) != nil, "quitting lets Talkty reopen without deleting a lock file")
+
+    func skip(pid: pid_t? = 80, current: pid_t? = 80, own: pid_t = 3,
+              window: UInt32? = 2, next: UInt32? = 2, clipboard: Bool = true,
+              ready: Bool = true) -> AutoPasteService.SkipReason? {
+        AutoPasteService.skipReason(modifiersReleased: ready, clipboardUnchanged: clipboard,
+            pid: pid, currentPID: current, ownPID: own, window: window, currentWindow: next)
+    }
+    check(skip() == nil, "unchanged paste target")
+    eq(skip(pid: nil), .noTarget, "missing paste destination")
+    eq(skip(own: 80), .ownWindow, "recording from dashboard stays out of Talkty")
+    eq(skip(current: 81), .app, "changed foreground process")
+    eq(skip(next: 42), .window, "same app but another window")
+    eq(skip(clipboard: false), .clipboard, "preserve a newer copy")
+    eq(skip(ready: false), .modifiers, "never paste with the hotkey held")
+
+    // A soft syllable below the raw threshold can be clearly audible after
+    // gain. It should not reserve the decoder for an unusable partial take.
+    let voice = [Float](repeating: 0.2, count: 24_000)
+    let soft = voice + [Float](repeating: 0.006, count: 6_400)
+    check(AudioCaptureService.hasQuietTail(soft, sampleRate: 16_000, windows: 4), "raw levels look paused")
+    let provisional = AudioCaptureService.pauseCandidate(RawTake(samples: soft, sampleRate: 16_000))
+    check(provisional.samples.isEmpty, "no early decode on boosted speech")
+    check(!AudioCaptureService.hasQuietTail(soft, sampleRate: 16_000, windows: 4, threshold: provisional.threshold),
+          "adjusted level recognizes soft speech")
+    let pause = soft + [Float](repeating: 0, count: 8_000)
+    let stable = AudioCaptureService.pauseCandidate(RawTake(samples: pause, sampleRate: 16_000))
+    let final = AudioCaptureService.finalize(RawTake(samples: pause + [Float](repeating: 0, count: 8_000), sampleRate: 16_000))
+    check(stable.samples == final && stable.samples.count > soft.count, "stable preview includes the last quiet syllable")
+    let worker = EarlyTranscription(cloud: false) { _ in .cancelled }
+    eq(await worker.quietWindows, 4, "first local pause starts at 400 ms")
+    await worker.observe(quiet: true) { stable.samples }
+    eq(await worker.quietWindows, 1, "monitor speech without extending the active pause")
+    await worker.observe(quiet: false) { [] }
+    eq(await worker.quietWindows, 6, "back off after an interrupted pass")
+    let cloudWorker = EarlyTranscription(cloud: true) { _ in .cancelled }
+    eq(await cloudWorker.quietWindows, 8, "cloud pause still requires 800 ms")
+
     let legacy = try JSONDecoder().decode(AppSettings.self, from: Data(#"{"modelId":"large-v3-turbo","language":"hr"}"#.utf8))
     check(legacy.fasterFinish && legacy.learnSpelling && !legacy.sendCloudHints && !legacy.pasteLastShortcut,
           "1.x profiles retain local optimization and opt out of new uploads and shortcuts")

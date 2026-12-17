@@ -14,16 +14,7 @@ for a in "$@"; do
         *) echo "unknown arg: $a" >&2; exit 2 ;;
     esac
 done
-# Version: TALKTY_VERSION env > the exact git tag on HEAD (v1.5.0 → 1.5.0) > version.json.
-# version.json doubles as the UPDATE FEED read from main, so it is bumped only after a
-# release is published; tagging first lets the Release workflow stamp the right number.
-if [ -n "${TALKTY_VERSION:-}" ]; then
-    VERSION="$TALKTY_VERSION"
-elif TAG="$(git describe --tags --exact-match 2>/dev/null)" && [ -n "$TAG" ]; then
-    VERSION="${TAG#v}"
-else
-    VERSION="$(/usr/bin/plutil -extract version raw version.json 2>/dev/null || echo 1.0.0)"
-fi
+. Scripts/build_version.sh
 APP="dist/Talkty.app"
 BUNDLE_ID="hr.version2.talkty"
 
@@ -118,8 +109,32 @@ if [ "$INSTALL" = "1" ]; then
         fi
     fi
     echo "==> Installing to ${DEST}…"
-    rm -rf "${DEST}"
-    ditto "$APP" "${DEST}"            # ditto preserves the code signature
+    if pgrep -f "^$DEST/Contents/MacOS/Talkty( |$)" >/dev/null; then
+        echo "Finish recording and quit Talkty before installing." >&2
+        exit 1
+    fi
+    # Stage on the destination volume. Keep the existing app in place until the
+    # replacement verifies. A successful install leaves no duplicate .app in dist.
+    STAGING="$(mktemp -d /Applications/.talkty-install.XXXXXXXX)"
+    trap 'rm -rf "$STAGING"' EXIT
+    ditto "$APP" "$STAGING/Talkty.app"
+    codesign --verify --strict --deep "$STAGING/Talkty.app"
+    if [ -e "$DEST" ]; then
+        test "$(/usr/bin/plutil -extract CFBundleIdentifier raw "$DEST/Contents/Info.plist")" = "$BUNDLE_ID"
+        /usr/bin/swift - "$STAGING/Talkty.app" "$DEST" <<'SWIFT'
+import Darwin
+let args = CommandLine.arguments
+if renamex_np(args[1], args[2], UInt32(RENAME_SWAP)) != 0 {
+    perror("Cannot replace Talkty atomically")
+    exit(1)
+}
+SWIFT
+    else
+        mv "$STAGING/Talkty.app" "$DEST"
+    fi
+    codesign --verify --strict --deep "$DEST"
+    mv "$APP" "$STAGING/build.app"
+    APP="$DEST"
     echo "    installed (signature preserved)."
 fi
 

@@ -116,16 +116,28 @@ public final class AudioCaptureService: @unchecked Sendable {
     /// fixed RMS threshold sees normalized audio — a quiet mic otherwise gets real
     /// speech trimmed away as "silence".
     public static func finalize(_ take: RawTake) -> [Float] {
-        let resampled = resampleTo16k(take.samples, from: take.sampleRate)
-        var gain: Float = 1
-        var leveled = resampled
-        if !UserDefaults.standard.bool(forKey: "disableAutoGain") {
-            (leveled, gain) = autoGain(resampled)
-        }
+        let (leveled, gain) = leveledSamples(take)
         let trimmed = trimSilence(leveled)
         Log.info("Take finalized: \(trimmed.count) samples (\(String(format: "%.2f", Double(trimmed.count)/16000))s"
             + (gain > 1 ? String(format: ", gain %.1f×)", gain) : ")"))
         return trimmed
+    }
+
+    private static func leveledSamples(_ take: RawTake) -> ([Float], Float) {
+        let resampled = resampleTo16k(take.samples, from: take.sampleRate)
+        if UserDefaults.standard.bool(forKey: "disableAutoGain") { return (resampled, 1) }
+        return autoGain(resampled)
+    }
+
+    /// The raw mic can look quiet before gain boosts its signal. Never start a
+    /// speculative decode until the final trim has a full 200 ms safety margin
+    /// plus a window clear of the resampler's end effects.
+    static func pauseCandidate(_ take: RawTake) -> (samples: [Float], threshold: Float) {
+        let (leveled, gain) = leveledSamples(take)
+        let threshold: Float = 0.01 / gain
+        let end = voicedEnd(leveled)
+        guard end > 0, leveled.count - end >= margin + window else { return ([], threshold) }
+        return (trimSilence(leveled), threshold)
     }
 
     public func cancel() {
@@ -144,21 +156,21 @@ public final class AudioCaptureService: @unchecked Sendable {
 
     /// Examine 100 ms RMS windows in place. Copy the full buffer only on a
     /// pause transition, never on a routine poll or on the real-time tap.
-    func quietTail(windows: Int) -> Bool? {
+    func quietTail(windows: Int, threshold: Float) -> Bool? {
         lock.withLock {
             guard isRecording else { return nil }
-            return Self.hasQuietTail(hwSamples, sampleRate: hwSampleRate, windows: windows)
+            return Self.hasQuietTail(hwSamples, sampleRate: hwSampleRate, windows: windows, threshold: threshold)
         }
     }
 
-    static func hasQuietTail(_ samples: [Float], sampleRate: Double, windows: Int) -> Bool {
+    static func hasQuietTail(_ samples: [Float], sampleRate: Double, windows: Int, threshold: Float = 0.01) -> Bool {
         let width = Int(sampleRate / 10)
         guard windows > 0, width > 0, samples.count >= Int(sampleRate) + width * windows else { return false }
         return samples.withUnsafeBufferPointer { buf in
             for i in 1...windows {
                 var rms: Float = 0
                 vDSP_rmsqv(buf.baseAddress! + (buf.count - width * i), 1, &rms, vDSP_Length(width))
-                if rms > 0.01 { return false }
+                if rms > threshold { return false }
             }
             return true
         }
@@ -326,6 +338,7 @@ public final class AudioCaptureService: @unchecked Sendable {
     // MARK: Silence trim (RMS, 100 ms window, 0.01 threshold, 200 ms margin)
 
     private static let window = 1600
+    private static let margin = 3200
     private static func voiced(_ samples: [Float], _ range: Range<Int>) -> Bool {
         samples.withUnsafeBufferPointer { buf in
             var rms: Float = 0
@@ -347,7 +360,6 @@ public final class AudioCaptureService: @unchecked Sendable {
     }
 
     static func trimSilence(_ samples: [Float]) -> [Float] {
-        let margin = 3200
         guard samples.count > window else { return samples }
         let end = voicedEnd(samples)
         guard end > 0 else { return samples }

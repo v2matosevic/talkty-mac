@@ -33,7 +33,7 @@ Scripts/
   build_whisper.sh       (re)build the Metal+CoreML static libs into Vendor/whisper-install
   make_app.sh            assemble + sign dist/Talkty.app  (--install → /Applications)
   make_dmg.sh            package a drag-to-Applications DMG for release
-                         (version: TALKTY_VERSION > exact git tag > version.json)
+                         (app version from Scripts/build_version.sh, DMG uses the signed app version)
   make_coreml.sh         generate a per-model Core ML (ANE) encoder .mlmodelc
   dev_identity.sh        create the stable self-signed signing identity (TCC persists)
 ```
@@ -59,7 +59,11 @@ script; never drive the owner's live desktop with them.
 
 The whisper build requires CMake (`brew install cmake`). Xcode is optional.
 For local updates, quit Talkty between takes and use `Scripts/make_app.sh release --install`.
-This preserves an installed Apple Development signing identity. Replacing it with
+The installer checks the signature, swaps bundles on the destination volume
+and leaves only the installed copy. Use `Scripts/make_app.sh release` without
+`--install` for a distributable build. For an untagged checkout, set the source
+version in `Scripts/build_version.sh`. Keep the public feed separate.
+Local installs preserve an installed Apple Development signing identity. Replacing it with
 the public ad hoc build can invalidate Accessibility even when the switch is on.
 See [1.6.0 signing and recovery](docs/REBUILD.md#auto-paste-recovery).
 

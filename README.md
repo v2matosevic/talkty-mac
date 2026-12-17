@@ -137,14 +137,16 @@ For offline dictation, use a local model and leave Prompting and voice commands 
 ```bash
 brew install cmake                 # one-time build dependency
 Scripts/bootstrap.sh               # vendor whisper.cpp (pinned) and build the Metal static libs
-TALKTY_VERSION=2.0.0 Scripts/make_app.sh release  # local build from this checkout
+Scripts/make_app.sh release        # local build from this checkout
 open dist/Talkty.app
 ```
 
 For stable Microphone and Accessibility grants across rebuilds, run
 `Scripts/dev_identity.sh` once (it creates a local self-signed code-signing identity).
 `make_app.sh` then signs with it automatically. `Scripts/make_app.sh release --install`
-also copies the build into `/Applications`. If your installed copy uses an Apple
+installs the build in `/Applications` and removes the extra app from `dist`.
+Quit Talkty between takes before installing. Enable Launch at login under
+Settings > General to start in the menu bar at sign-in. If your installed copy uses an Apple
 Development certificate, `--install` reuses it. The installer stops before
 replacing a certificate-signed copy with an ad hoc build. To switch certificates
 deliberately, set `TALKTY_SIGN_ID` to the new signing identity. macOS may ask

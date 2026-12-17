@@ -4,6 +4,21 @@ Talkty stays in the menu bar. Click its microphone and choose Open Talkty, or
 open the app again in Finder. The [Windows 2.0 release](https://github.com/v2matosevic/Talkty/releases/tag/v2.0.0)
 sets the reference for the four tabs, recording meter, compact models and recovery.
 
+## Startup and local updates
+
+Enable Launch at login under Settings > General. macOS starts the app in the
+menu bar when you sign in. To check the actual registration, run
+`/Applications/Talkty.app/Contents/MacOS/Talkty --login-item status`.
+A second launch cannot take over the profile, model or shortcut. The operating
+system releases the profile lock on exit.
+
+Quit between recordings, then run `Scripts/make_app.sh release --install`.
+The installer uses the existing development signer, verifies the staged app
+and replaces the installed bundle in a single filesystem operation. It leaves
+no duplicate in `dist`. Untagged builds use the version in
+`Scripts/build_version.sh`. An explicit `TALKTY_VERSION` or an exact release
+tag takes precedence. The update feed follows publication separately.
+
 ## Dictate
 
 Press Option+Q, speak and press it again. Escape cancels before delivery. You
@@ -47,7 +62,9 @@ from Windows are absent. The Mac overlay uses AppKit and SwiftUI, so a stalled
 main thread can delay meter updates. The Mac retains optional Prompting and
 support for existing Hermes command configurations.
 
-Faster finish starts local work during pauses. Only an exact match of the
+Faster finish checks the pause after applying microphone gain. If speech
+interrupts a local attempt, subsequent pauses must last longer before another
+attempt starts. Only an exact match of the
 complete processed audio can be reused. Careful mode compares five alternatives.
 The idle setting unloads a local model after 15 minutes. Switching to cloud
 keeps one local model available for up to 90 seconds. Returning to the same

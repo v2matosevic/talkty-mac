@@ -14,21 +14,15 @@ for a in "$@"; do
         *) echo "unknown arg: $a" >&2; exit 2 ;;
     esac
 done
-# Version: TALKTY_VERSION env > the exact git tag on HEAD (v1.5.0 → 1.5.0) > version.json.
-# version.json doubles as the UPDATE FEED read from main, so it is bumped only after a
-# release is published; tagging first lets the Release workflow stamp the right number.
-if [ -n "${TALKTY_VERSION:-}" ]; then
-    VERSION="$TALKTY_VERSION"
-elif TAG="$(git describe --tags --exact-match 2>/dev/null)" && [ -n "$TAG" ]; then
-    VERSION="${TAG#v}"
-else
-    VERSION="$(/usr/bin/plutil -extract version raw version.json 2>/dev/null || echo 1.0.0)"
-fi
+. Scripts/build_version.sh
 APP="dist/Talkty.app"
-DMG="dist/Talkty-${VERSION}.dmg"
 
 # Build + sign the app first (no --install — that's for local installs).
 [ "$NO_BUILD" = "1" ] || TALKTY_VERSION="$VERSION" Scripts/make_app.sh "$CONFIG"
+
+# Match the signed bundle even when packaging an existing build.
+VERSION="$(/usr/bin/plutil -extract CFBundleShortVersionString raw "$APP/Contents/Info.plist")"
+DMG="dist/Talkty-$VERSION.dmg"
 
 echo "==> Staging DMG contents…"
 STAGE="$(mktemp -d)/Talkty"

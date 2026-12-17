@@ -337,7 +337,7 @@ final class DictationController {
         }
         if s.soundFeedback { Sounds.start() }
         Log.info("Capture: mic=\(s.selectedMicrophoneId ?? "system default") "
-            + "duck=\(s.duckVolumeWhileRecording ? "\(Int(s.volumeDuckLevel * 100))%" : "off")")
+            + "duck=\(s.duckVolumeWhileRecording ? "\(Int((s.volumeDuckLevel * 100).rounded()))%" : "off")")
         do {
             try audio.start(deviceID: deviceID)
         } catch {
@@ -466,11 +466,11 @@ final class DictationController {
                     }
                 }
             }
-            await self.deliver(finalResult, raw: raw, id: id, foregroundApp: foregroundApp, targetPID: targetPID)
+            await self.deliver(finalResult, raw: raw, id: id, foregroundApp: foregroundApp)
         }
     }
 
-    private func deliver(_ result: TranscriptionResult, raw: String?, id: Int, foregroundApp: String?, targetPID: pid_t?) async {
+    private func deliver(_ result: TranscriptionResult, raw: String?, id: Int, foregroundApp: String?) async {
         guard takeID == id, !Task.isCancelled else { return }
         guard result.success, !result.text.isEmpty, !result.wasCancelled else {
             finish(result, raw: raw, id: id)
@@ -509,6 +509,7 @@ final class DictationController {
             recordHistory(result, raw: raw)
             hotkey.unregisterCancel()
             transcribeTask = nil
+            Log.info("Copy skipped: clipboard changed during recognition")
             fail("Clipboard changed. Check History.")
             return
         }
@@ -517,13 +518,21 @@ final class DictationController {
             // shortcut. A late reply must not paste into a different app.
             let ready = await autoPaste.waitForPaste()
             guard takeID == id, !Task.isCancelled else { return }
-            guard ready, let targetPID, let pasteTarget, pasteTarget.matches(pid: targetPID) else {
+            let reason: AutoPasteService.SkipReason?
+            if let pasteTarget { reason = pasteTarget.skipReason(modifiersReleased: ready) }
+            else { reason = .noTarget }
+            if let reason {
                 hotkey.unregisterCancel()
                 transcribeTask = nil
                 lastPasteAt = nil
                 recordHistory(result, raw: raw)
                 let copied = takeSettings.copyToClipboard && pasteTarget?.clipboardUnchanged == true && clipboard.setText(result.text)
-                fail(copied ? "Paste skipped. Copied." : "Paste skipped. Check History.")
+                Log.info("Auto-paste skipped: \(reason.rawValue). Output: \(copied ? "clipboard" : "history")")
+                if reason == .ownWindow {
+                    settle(.copied, copied ? "Copied" : "Saved to History")
+                } else {
+                    fail(reason.rawValue + (copied ? "\nCopied. Press ⌘V" : "\nCheck History"))
+                }
                 return
             }
         }
@@ -827,7 +836,7 @@ extension DictationController {
         let id = takeID
         Task { [weak self] in
             guard let self, await self.autoPaste.waitForPaste(), self.takeID == id, !self.state.busy,
-                  target.matches(pid: pid), self.history.entries.first?.text == text else { return }
+                  target.skipReason(modifiersReleased: true) == nil, self.history.entries.first?.text == text else { return }
             if self.autoPaste.insert(text, keepOnClipboard: self.state.applied.copyToClipboard ? text : nil) != .pasted {
                 self.notify("Couldn’t paste", "Check Accessibility or copy the text from History.")
             }
@@ -862,9 +871,9 @@ struct PasteTarget {
 
     var clipboardUnchanged: Bool { generation == NSPasteboard.general.changeCount }
     func sameWindow(as other: PasteTarget?) -> Bool { pid == other?.pid && window == other?.window }
-    func matches(pid: pid_t) -> Bool {
-        guard self.pid == pid, pid != getpid(), clipboardUnchanged,
-              NSWorkspace.shared.frontmostApplication?.processIdentifier == pid else { return false }
-        return window == Self.frontWindow(pid)?.0
+    func skipReason(modifiersReleased: Bool) -> AutoPasteService.SkipReason? {
+        let current = NSWorkspace.shared.frontmostApplication?.processIdentifier
+        return AutoPasteService.skipReason(modifiersReleased: modifiersReleased, clipboardUnchanged: clipboardUnchanged,
+            pid: pid, currentPID: current, ownPID: getpid(), window: window, currentWindow: current.flatMap { Self.frontWindow($0)?.0 })
     }
 }

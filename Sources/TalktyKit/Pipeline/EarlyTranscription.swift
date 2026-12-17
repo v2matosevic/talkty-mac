@@ -10,6 +10,11 @@ public actor EarlyTranscription {
     private var paused = false
     private var stopped = false
     private var passes = 0
+    private var threshold: Float = 0.01
+
+    /// A short pause is useful once. Repeated mid-sentence breaks get a
+    /// longer debounce. Within a pause, watch only the latest window for speech.
+    var quietWindows: Int { paused ? 1 : (cloud ? 8 : 4 + 2 * passes) }
 
     init(cloud: Bool, decode: @escaping @Sendable ([Float]) async -> TranscriptionResult) {
         self.cloud = cloud
@@ -27,8 +32,12 @@ public actor EarlyTranscription {
         while !Task.isCancelled && !stopped {
             do { try await Task.sleep(for: .milliseconds(100)) } catch { return }
             guard !stopped, !Task.isCancelled else { return }
-            guard let quiet = audio.quietTail(windows: cloud ? 8 : 4) else { return }
-            await observe(quiet: quiet) { AudioCaptureService.finalize(audio.snapshot()) }
+            guard let quiet = audio.quietTail(windows: quietWindows, threshold: threshold) else { return }
+            await observe(quiet: quiet) {
+                let preview = AudioCaptureService.pauseCandidate(audio.snapshot())
+                threshold = preview.threshold
+                return preview.samples
+            }
             if passes >= (cloud ? 1 : 3) && attempt == nil { return }
         }
     }
