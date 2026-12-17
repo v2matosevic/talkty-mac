@@ -11,9 +11,9 @@ speak, then press it again. Talkty can copy your words, paste them at the cursor
 save them in History or add them to a Hephaestus draft. Local dictation works
 offline without an account.
 
-This checkout contains the [Talkty 2 Mac build](./docs/TALKTY-2.md). The public
-download can be an earlier version. The [Windows app](https://github.com/v2matosevic/Talkty)
-uses Rust. The Mac app uses Swift, AppKit and whisper.cpp with Metal on Apple Silicon.
+[Download Talkty for Mac](https://github.com/v2matosevic/talkty-mac/releases/latest)
+or read the [Talkty 2 guide](./docs/TALKTY-2.md). The Mac app uses Swift, AppKit
+and whisper.cpp with Metal on Apple Silicon.
 
 ## Recording
 
@@ -60,16 +60,21 @@ Hermes commands in 1.x, you can turn them off under Settings > Recording.
 
 ## Install
 
-1. Download `Talkty.dmg` from the [latest release](https://github.com/v2matosevic/talkty-mac/releases/latest).
-2. Open it and drag **Talkty** into **Applications**.
-3. First launch: the app is self-signed (not yet notarized), so Gatekeeper will
-   block it the first time. Either right-click and choose **Open**, or run:
-   ```bash
-   xattr -dr com.apple.quarantine /Applications/Talkty.app
-   ```
+If you're upgrading from 1.x, export any history you want to keep separately
+and quit Talkty before replacing it. The first change to History encrypts the
+archive using a key in this Mac's Keychain. Running 1.x again on the same
+profile can overwrite that archive. Your existing models and settings carry over.
+
+1. Download the `.dmg` file from the [latest release](https://github.com/v2matosevic/talkty-mac/releases/latest).
+2. Open it, drag **Talkty** into **Applications** and open it from there.
+3. If macOS blocks the first launch, review the warning and follow
+   [Apple's instructions for opening downloaded apps](https://support.apple.com/en-us/102445).
 4. Allow microphone access when you first record. If you use **Auto-paste at
    cursor**, also enable Talkty in System Settings > Privacy & Security >
    Accessibility. The global hotkey works without Accessibility.
+5. On a new installation, open Models and download a local model. Turbo Q5
+   supports multiple languages and needs 574 MB. Press Option+Q to start
+   recording and press it again to finish.
 
 If dictation copies text but stops pasting after an update, press Command+V
 to paste the current transcript. Open Talkty Settings > Delivery and check

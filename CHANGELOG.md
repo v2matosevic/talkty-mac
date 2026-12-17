@@ -2,6 +2,23 @@
 
 User-facing changes, newest first.
 
+## [2.0.1] - 2026-12-17
+
+- Start recording while a model loads. Talkty checks quiet speech before
+  starting work during a pause and reuses only a complete match.
+- Choose Turbo Q5 for multilingual dictation in a 574 MB download. Small Q5,
+  Medium Q5 and Distil Large v3 are also available. Talkty verifies each new
+  download before using it.
+- Search both original and finished wording, star entries to keep them beyond
+  the last 50 results and save spelling corrections. Repeated capitalization
+  patterns stay on this Mac.
+- Retry a failed take from History without pasting it a second time. Local
+  retry audio stays in memory. A failed cloud take can be saved encrypted.
+- Talkty skips auto-paste when the target or clipboard changes. Playback
+  volume now follows your starting level and respects manual adjustments.
+- History is encrypted on its first change after upgrading. Export before
+  switching Macs or returning to 1.x. Older versions can overwrite the archive.
+
 ## [1.6.0] - 2026-12-12
 
 - Talkty checks Accessibility at launch when auto-paste is on. If an update
