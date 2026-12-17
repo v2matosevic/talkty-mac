@@ -7,7 +7,12 @@ import CWhisper
 public final class WhisperEngine {
     private var ctx: OpaquePointer?
     private let lock = NSLock()
-    public private(set) var loadedModelPath: String?
+    private var modelPath: String?
+    private var gpu = false
+    public var loadedModelPath: String? { lock.withLock { modelPath } }
+    public func matches(path: String, useGPU: Bool) -> Bool {
+        lock.withLock { ctx != nil && modelPath == path && gpu == useGPU }
+    }
 
     // The engine lock spans whisper_full. Cancellation needs a separate lock
     // because the abort callback can run on a different native thread.
@@ -59,6 +64,7 @@ public final class WhisperEngine {
         requestAbort()   // don't queue a model swap behind an in-flight transcription
         lock.lock(); defer { lock.unlock() }
         if let ctx { whisper_free(ctx); self.ctx = nil }
+        self.modelPath = nil
         var p = whisper_context_default_params()
         p.use_gpu = useGPU
         p.flash_attn = true
@@ -66,7 +72,8 @@ public final class WhisperEngine {
             throw EngineError.modelLoadFailed(modelPath)
         }
         ctx = newCtx
-        loadedModelPath = modelPath
+        self.modelPath = modelPath
+        gpu = useGPU
         Log.info("Model loaded: \((modelPath as NSString).lastPathComponent) (gpu=\(useGPU))")
     }
 
@@ -75,7 +82,7 @@ public final class WhisperEngine {
         lock.lock(); defer { lock.unlock() }
         if let ctx { whisper_free(ctx) }
         ctx = nil
-        loadedModelPath = nil
+        modelPath = nil
     }
 
     /// Prime the engine with 0.5 s of silence so the first real transcription is fast
@@ -135,7 +142,9 @@ public final class WhisperEngine {
         let promptC = initialPrompt.flatMap { strdup($0) }
         defer { free(langC); if let promptC { free(promptC) } }
         params.language = UnsafePointer(langC)
-        params.detect_language = (language == "auto")
+        // "auto" detects and continues decoding. detect_language=true returns
+        // immediately after identification, before producing a single word.
+        params.detect_language = false
         if let promptC { params.initial_prompt = UnsafePointer(promptC) }
 
         // Cooperative cancel: whisper polls this between encode/decode steps, so a

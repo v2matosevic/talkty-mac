@@ -25,7 +25,7 @@ public actor EarlyTranscription {
 
     public func monitor(_ audio: AudioCaptureService) async {
         while !Task.isCancelled && !stopped {
-            do { try await Task.sleep(for: .milliseconds(150)) } catch { return }
+            do { try await Task.sleep(for: .milliseconds(100)) } catch { return }
             guard !stopped, !Task.isCancelled else { return }
             guard let quiet = audio.quietTail(windows: cloud ? 8 : 4) else { return }
             await observe(quiet: quiet) { AudioCaptureService.finalize(audio.snapshot()) }
@@ -73,11 +73,12 @@ public actor EarlyTranscription {
             await discard()
             return nil
         }
-        let result = await withTaskCancellationHandler {
+        var result = await withTaskCancellationHandler {
             await attempt.value
         } onCancel: { attempt.cancel() }
         guard !Task.isCancelled, !attempt.isCancelled, result.success,
               !result.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
+        result.reused = true
         Log.info("Reused whole recording from pause (pass \(passes))")
         return result
     }

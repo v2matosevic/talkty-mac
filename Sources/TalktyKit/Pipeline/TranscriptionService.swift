@@ -12,11 +12,11 @@ public final class TranscriptionService: @unchecked Sendable {   // engine is NS
 
     /// Load (or reload) a catalog model. Returns false if the model isn't ready.
     /// Cloud profiles have no local file/GPU/download: "ready" means an API key is
-    /// present; we free the local engine so cloud mode doesn't pin model RAM.
+    /// present. The controller expires the local engine after a short grace period.
     @discardableResult
     public func loadModel(_ spec: ModelSpec, useGPU: Bool = true, warmup: Bool = true) -> Bool {
         if spec.isCloud {
-            engine.unload()
+            guard spec.id != "cloud-qwen3-asr" else { return false }
             let ready = KeychainService.hasOpenRouterKey
             Log.info("Cloud model selected: \(spec.id), \(ready ? "API key present" : "NO API key")")
             return ready
@@ -24,6 +24,10 @@ public final class TranscriptionService: @unchecked Sendable {   // engine is NS
         guard spec.isDownloaded else {
             Log.warning("Model not downloaded: \(spec.id)")
             return false
+        }
+        if engine.matches(path: spec.localURL.path, useGPU: useGPU) {
+            Log.info("Reusing warm local model: \(spec.id)")
+            return true
         }
         do {
             try engine.load(modelPath: spec.localURL.path, useGPU: useGPU)
@@ -69,7 +73,9 @@ public final class TranscriptionService: @unchecked Sendable {   // engine is NS
             let rtf = dur / max(Double(samples.count) / Constants.sampleRate, 0.001)
             Log.info("Transcribed \(samples.count) samples in \(String(format: "%.2f", dur))s (RTF \(String(format: "%.2f", rtf)))"
                 + (beamSize > 1 ? " beam=\(beamSize)" : ""))
-            return TranscriptionResult(text: text, duration: dur)
+            var result = TranscriptionResult(text: text, duration: dur)
+            result.original = segments.joined().trimmingCharacters(in: .whitespacesAndNewlines)
+            return result
         } catch WhisperEngine.EngineError.cancelled {
             return .cancelled
         } catch {
@@ -117,11 +123,18 @@ public final class TranscriptionService: @unchecked Sendable {   // engine is NS
             return .failure("OpenRouter API key not set. Add it in Settings.")
         }
         let language = Self.effectiveLanguage(settings)
-        let result = await cloud.transcribe(samples: samples, modelId: slug, language: language, apiKey: key, retry: retry)
+        let terms = settings.sendCloudHints ? Self.hints(settings, limit: slug.hasPrefix("microsoft/") ? 4800 : 200) : []
+        var result = await cloud.transcribe(samples: samples, modelId: slug, language: language, apiKey: key,
+                                            retry: retry, terms: terms)
         guard result.success else { return result }
 
         let cleaned = TextPostProcessor.process(segments: [result.text], replacements: Self.replacements(settings))
-        return TranscriptionResult(text: cleaned, duration: result.duration)
+        let retried = result.retried
+        let original = result.text
+        result = TranscriptionResult(text: cleaned, duration: result.duration)
+        result.original = original
+        result.retried = retried
+        return result
     }
 
     private static func replacements(_ settings: AppSettings) -> [String: String] {
@@ -150,49 +163,39 @@ public final class TranscriptionService: @unchecked Sendable {   // engine is NS
         UserDefaults.standard.bool(forKey: "beamSearch") ? 5 : 1
     }
 
-    /// Natural-sentence context plus a term list, trimmed so the whole prompt fits the
-    /// budget whisper honours. Over budget, whisper silently drops the HEAD of the prompt,
-    /// i.e. the context sentences, and keeps a bare comma list; the default 80-term
-    /// list was ~100 tokens over. Terms are dropped from the end until it fits.
-    ///
-    /// English only: the prompt is English prose, and it biases non-English (and
-    /// auto-detect) decoding toward English tokens and prompt regurgitation. Same gate
-    /// as the Windows app since 1.1.6.
+    /// Talkty 2 bounds English hints at 200 characters. Keep the existing
+    /// English-only gate and Whisper's token ceiling for multibyte names.
     public func buildPrompt(_ settings: AppSettings, language: String? = nil) -> String? {
-        guard settings.useCustomVocabulary else { return nil }
-        let lang = language ?? Self.effectiveLanguage(settings)
-        guard lang == "en" else { return nil }
-        let terms = Self.prioritizedTerms(settings.customVocabulary ?? DefaultVocabulary.codingTerms)
-        if terms.isEmpty { return DefaultVocabulary.promptContext }
-        var kept = Array(terms.prefix(80))
-        var prompt = Self.assemblePrompt(terms: kept)
-        var tokens = engine.tokenCount(prompt)
-        // Binary-search the cut, then step back; tokenize is microseconds so this is cheap.
-        if tokens > WhisperEngine.maxPromptTokens {
-            var lo = 0, hi = kept.count
-            while lo < hi {
-                let mid = (lo + hi + 1) / 2
-                if engine.tokenCount(Self.assemblePrompt(terms: Array(kept.prefix(mid)))) <= WhisperEngine.maxPromptTokens {
-                    lo = mid
-                } else {
-                    hi = mid - 1
-                }
-            }
-            kept = Array(kept.prefix(lo))
-            prompt = Self.assemblePrompt(terms: kept)
-            tokens = engine.tokenCount(prompt)
-            Log.debug("Vocabulary prompt trimmed to \(kept.count)/\(terms.count) terms (\(tokens) tokens)")
+        guard settings.useCustomVocabulary, (language ?? Self.effectiveLanguage(settings)) == "en" else { return nil }
+        var terms = Self.hints(settings, limit: 200)
+        while !terms.isEmpty {
+            let prompt = terms.joined(separator: ", ")
+            if engine.tokenCount(prompt) <= WhisperEngine.maxPromptTokens { return prompt }
+            terms.removeLast()
         }
-        return prompt
+        return nil
     }
 
-    static func prioritizedTerms(_ terms: [String]) -> [String] {
-        let defaults = Set(DefaultVocabulary.codingTerms.map { $0.lowercased() })
+    static func hints(_ settings: AppSettings, limit: Int) -> [String] {
+        guard settings.useCustomVocabulary else { return [] }
+        var used = 0
+        return prioritizedTerms(settings.customVocabulary ?? DefaultVocabulary.codingTerms,
+                                priority: Set(settings.priorityHints)).prefix(50).filter {
+            let count = $0.count
+            let cost = count + (used == 0 ? 0 : 2)
+            guard count <= 96, used + cost <= limit else { return false }
+            used += cost
+            return true
+        }
+    }
+
+    static func prioritizedTerms(_ terms: [String], priority: Set<String> = []) -> [String] {
+        let defaults = Spelling.builtIns
         var seen = Set<String>(), personal = [String](), starter = [String]()
         for term in terms {
             let word = term.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !word.isEmpty, seen.insert(word.lowercased()).inserted else { continue }
-            if defaults.contains(word.lowercased()) { starter.append(word) } else { personal.append(word) }
+            if defaults.contains(word.lowercased()) && !priority.contains(word) { starter.append(word) } else { personal.append(word) }
         }
         return personal + starter
     }

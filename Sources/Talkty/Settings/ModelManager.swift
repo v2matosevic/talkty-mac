@@ -38,7 +38,9 @@ final class ModelManager: ObservableObject {
             guard let self else { return }
             do {
                 try await self.service.download(spec) { progress in
-                    Task { @MainActor in self.states[spec.id] = .downloading(progress) }
+                    Task { @MainActor in
+                        if self.isDownloading(spec.id) { self.states[spec.id] = .downloading(progress) }
+                    }
                 }
                 await MainActor.run {
                     self.states[spec.id] = .idle
@@ -47,7 +49,7 @@ final class ModelManager: ObservableObject {
                 }
             } catch {
                 await MainActor.run {
-                    self.states[spec.id] = .failed("\(error)")
+                    self.states[spec.id] = Task.isCancelled ? .idle : .failed("\(error)")
                     self.tasks[spec.id] = nil
                 }
             }
@@ -57,7 +59,6 @@ final class ModelManager: ObservableObject {
 
     func cancel(_ id: String) {
         tasks[id]?.cancel()
-        tasks[id] = nil
         states[id] = .idle
     }
 

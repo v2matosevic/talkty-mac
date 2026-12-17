@@ -47,6 +47,10 @@ echo "==> Assembling $APP (v$VERSION)…"
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp ".build/$CONFIG/Talkty" "$APP/Contents/MacOS/Talkty"
+# Keep the symbols in the build tree for debugging, out of the signed app.
+if [ "$CONFIG" = "release" ]; then
+    /usr/bin/strip -S -x "$APP/Contents/MacOS/Talkty"
+fi
 [ -f Resources/Talkty.icns ] && cp Resources/Talkty.icns "$APP/Contents/Resources/Talkty.icns"
 
 cat > "$APP/Contents/Info.plist" <<PLIST

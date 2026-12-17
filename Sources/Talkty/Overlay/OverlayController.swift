@@ -63,12 +63,21 @@ final class OverlayController {
         panel.setFrame(NSRect(x: x, y: y, width: panelSize.width, height: panelSize.height), display: true)
     }
 
-    /// Screen containing the mouse, falling back to the main screen.
+    func followFocus() {
+        guard NSScreen.screens.count > 1, let panel, panel.isVisible else { return }
+        if panel.screen != activeScreen() { reposition(panel) }
+    }
+
     private func activeScreen() -> NSScreen {
+        let screens = NSScreen.screens
+        if screens.count > 1, let pid = NSWorkspace.shared.frontmostApplication?.processIdentifier,
+           let (_, bounds) = PasteTarget.frontWindow(pid) {
+            // Core Graphics counts down from the primary display's upper edge.
+            let center = NSPoint(x: bounds.midX, y: screens[0].frame.maxY - bounds.midY)
+            if let screen = screens.first(where: { $0.frame.contains(center) }) { return screen }
+        }
         let mouse = NSEvent.mouseLocation
-        return NSScreen.screens.first { NSMouseInRect(mouse, $0.frame, false) }
-            ?? NSScreen.main
-            ?? NSScreen.screens[0]
+        return screens.first { $0.frame.contains(mouse) } ?? NSScreen.main ?? screens[0]
     }
 }
 

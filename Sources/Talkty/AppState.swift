@@ -17,7 +17,15 @@ enum RecordingState: Equatable {
 /// Observable UI state bound by the overlay and (later) the main window.
 final class AppState: ObservableObject {
     @Published var recordingState: RecordingState = .idle
-    @Published var audioLevel: Float = 0
+    let meter = Meter()
+    @Published var preparationTime: Double?
+    @Published var preparing = false
+    @Published var sleeping = false
+    @Published var retries: [RetryTake] = []
+    @Published var recoveryWarning: String?
+    var retry: ((RetryTake) -> Void)?
+    var discard: ((RetryTake) -> Void)?
+    var busy: Bool { recordingState == .listening || recordingState == .transcribing }
     @Published var elapsed: TimeInterval = 0
     @Published var lastText: String = ""
     var stopMicTest: (() -> Void)?
@@ -55,4 +63,13 @@ final class AppState: ObservableObject {
         default: return Theme.green
         }
     }
+}
+
+/// Keep high-rate level updates out of the window, history and menu state.
+final class Meter: ObservableObject {
+    @Published private(set) var peaks = [Float](repeating: 0, count: 11)
+    func add(_ peak: Float) {
+        peaks = Array(peaks.dropFirst()) + [min(1, max(0, peak))]
+    }
+    func reset() { peaks = [Float](repeating: 0, count: 11) }
 }

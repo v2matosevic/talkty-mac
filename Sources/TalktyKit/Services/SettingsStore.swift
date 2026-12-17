@@ -6,12 +6,13 @@ public final class SettingsStore {
     public private(set) var settings: AppSettings
     public let isFirstRun: Bool
 
-    private let url = AppPaths.settingsFile
+    private let url: URL
     private let encoder: JSONEncoder = {
         let e = JSONEncoder(); e.outputFormatting = [.prettyPrinted, .sortedKeys]; return e
     }()
 
-    public init() {
+    public init(url: URL = AppPaths.settingsFile) {
+        self.url = url
         if let data = try? Data(contentsOf: url),
            var loaded = try? JSONDecoder().decode(AppSettings.self, from: data) {
             loaded.fillDefaultsIfNeeded()

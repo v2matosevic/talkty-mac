@@ -13,7 +13,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var statusItem: StatusItemController!
 
     private var mainWindow: MainWindowController?
-    private var settingsWindow: SettingsWindowController?
     private var aboutWindow: AboutWindowController?
     private var onboardingWindow: OnboardingWindowController?
 
@@ -28,6 +27,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             $0.hints.appLaunchCount += 1
         }
         logStartupConfig()
+        Log.info("History loaded: \(history.entries.count) entries")
 
         dictation = DictationController(state: state, settings: settings, history: history, overlay: overlay)
         statusItem = StatusItemController(state: state)
@@ -73,13 +73,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             + "accessibility=\(PermissionsService.hasAccessibility ? "granted" : "not-granted")")
     }
 
-    func showMainWindow() {
+    func showMainWindow(_ page: Page = .history) {
         if mainWindow == nil {
-            mainWindow = MainWindowController(state: state, history: history,
-                                              onToggle: { [weak self] in self?.dictation.toggle() },
-                                              onSettings: { [weak self] in self?.showSettings() })
+            mainWindow = MainWindowController(state: state, history: history, settings: settings,
+                onToggle: { [weak self] in self?.dictation.toggle() },
+                onApply: { [weak self] in
+                    guard let self else { return }
+                    self.dictation.applySettings()
+                    LoginItemService.setEnabled(self.settings.settings.launchAtLogin)
+                    self.dictation.ensureAutoPastePermission()
+                })
         }
-        mainWindow?.show()
+        mainWindow?.show(page)
     }
 
     private func observeNotifications() {
@@ -95,15 +100,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     // MARK: Windows
 
     func showSettings() {
-        if settingsWindow == nil {
-            settingsWindow = SettingsWindowController(settings: settings, state: state, onApply: { [weak self] in
-                guard let self else { return }
-                self.dictation.applySettings()
-                LoginItemService.setEnabled(self.settings.settings.launchAtLogin)
-                self.dictation.ensureAutoPastePermission()
-            })
-        }
-        settingsWindow?.show()
+        showMainWindow(state.recordingState == .noModel ? .models : .settings)
     }
 
     func showAbout() {
@@ -117,7 +114,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 hotkey: settings.settings.hotkey.displayString,
                 onOpenSettings: { [weak self] in
                     self?.settings.update { $0.hints.hasCompletedOnboarding = true }
-                    self?.showSettings()
+                    self?.showMainWindow(.models)
                 },
                 onFinish: { [weak self] in
                     self?.settings.update { $0.hints.hasCompletedOnboarding = true }
@@ -140,6 +137,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func quit() { NSApp.terminate(nil) }
+
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        guard let write = dictation?.pendingRecoveryWrite else { return .terminateNow }
+        Task {
+            await write.value
+            sender.reply(toApplicationShouldTerminate: true)
+        }
+        return .terminateLater
+    }
 
     /// Runs on EVERY termination path (menu, ⌘Q, Apple Event, logout). Flush our
     /// own state, then _exit(0) to bypass ggml-metal's asserting C++ static

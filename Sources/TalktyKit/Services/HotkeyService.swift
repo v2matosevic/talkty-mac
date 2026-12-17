@@ -10,6 +10,7 @@ public final class HotkeyService {
     public var onKeyDown: (() -> Void)?
     /// Hotkey key-up — only used in push-to-talk mode (to stop).
     public var onKeyUp: (() -> Void)?
+    public var onPasteLast: (() -> Void)?
     public var onCommand: (() -> Void)?
     public var onCancel: (() -> Void)?
 
@@ -18,6 +19,9 @@ public final class HotkeyService {
     private var held = false
 
     private var toggleRef: EventHotKeyRef?
+    private var pasteLastRef: EventHotKeyRef?
+    private var pasteLastHeld = false
+    private static let pasteLastID: UInt32 = 0x544B5904
     private var commandRef: EventHotKeyRef?
     private var commandHeld = false
     private var cancelRef: EventHotKeyRef?
@@ -76,6 +80,9 @@ public final class HotkeyService {
                 Log.debug("Hotkey: key-up (push-to-talk)")
                 onKeyUp?()
             }
+        } else if id == Self.pasteLastID {
+            if kind == UInt32(kEventHotKeyReleased) { pasteLastHeld = false }
+            else if !pasteLastHeld { pasteLastHeld = true; onPasteLast?() }
         } else if id == Self.commandID {
             if kind == UInt32(kEventHotKeyReleased) { commandHeld = false }
             else if !commandHeld { commandHeld = true; onCommand?() }
@@ -102,6 +109,17 @@ public final class HotkeyService {
     public func unregisterToggle() {
         if let toggleRef { UnregisterEventHotKey(toggleRef) }
         toggleRef = nil
+    }
+
+    public func enablePasteLast(_ enabled: Bool) -> Bool {
+        if let pasteLastRef { UnregisterEventHotKey(pasteLastRef) }
+        pasteLastRef = nil
+        pasteLastHeld = false
+        guard enabled else { return true }
+        installHandlerIfNeeded()
+        let id = EventHotKeyID(signature: OSType(0x544B5953), id: Self.pasteLastID)
+        return RegisterEventHotKey(UInt32(kVK_ANSI_Q), UInt32(optionKey | shiftKey), id,
+                                   GetEventDispatcherTarget(), 0, &pasteLastRef) == noErr
     }
 
     public func enableCommands(_ enabled: Bool) -> Bool {

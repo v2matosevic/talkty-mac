@@ -28,7 +28,7 @@ public struct AppSettings: Codable, Equatable, Sendable {
     /// Lower system output volume during recording so background audio doesn't
     /// drown the mic.
     public var duckVolumeWhileRecording: Bool = false
-    /// Level to duck to (0.05–1.0). 0.35 = lower other audio to 35% while recording.
+    /// Fraction of current playback volume retained while recording.
     public var volumeDuckLevel: Float = 0.35
 
     public var useCustomVocabulary: Bool = true
@@ -39,6 +39,12 @@ public struct AppSettings: Codable, Equatable, Sendable {
     /// prompt (the picked one leads; the rest fall back). See `PromptingModels`.
     public var promptingModelId: String = PromptingModels.defaultId
 
+    public var fasterFinish = true
+    public var priorityHints: [String] = []
+    public var learnSpelling = true
+    public var suppressedSpellings: [String] = []
+    public var sendCloudHints = false
+    public var pasteLastShortcut = false
     public var enhancedDecoding = false
     public var earlyCloudTranscription = false
     public var voiceCommands = false
@@ -51,6 +57,7 @@ public struct AppSettings: Codable, Equatable, Sendable {
     public init() {}
 
     private enum CodingKeys: String, CodingKey {
+        case fasterFinish, priorityHints, learnSpelling, suppressedSpellings, sendCloudHints, pasteLastShortcut
         case enhancedDecoding, earlyCloudTranscription, voiceCommands
         case modelId, selectedMicrophoneId, copyToClipboard, autoPaste, showNotification
         case soundFeedback, language, autoDetectLanguage, launchAtLogin, useGPU, unloadModelWhenIdle
@@ -65,6 +72,12 @@ public struct AppSettings: Codable, Equatable, Sendable {
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         let d = AppSettings()
+        fasterFinish = try c.decodeIfPresent(Bool.self, forKey: .fasterFinish) ?? d.fasterFinish
+        priorityHints = try c.decodeIfPresent([String].self, forKey: .priorityHints) ?? d.priorityHints
+        learnSpelling = try c.decodeIfPresent(Bool.self, forKey: .learnSpelling) ?? d.learnSpelling
+        suppressedSpellings = try c.decodeIfPresent([String].self, forKey: .suppressedSpellings) ?? d.suppressedSpellings
+        sendCloudHints = try c.decodeIfPresent(Bool.self, forKey: .sendCloudHints) ?? d.sendCloudHints
+        pasteLastShortcut = try c.decodeIfPresent(Bool.self, forKey: .pasteLastShortcut) ?? d.pasteLastShortcut
         enhancedDecoding = try c.decodeIfPresent(Bool.self, forKey: .enhancedDecoding) ?? d.enhancedDecoding
         earlyCloudTranscription = try c.decodeIfPresent(Bool.self, forKey: .earlyCloudTranscription) ?? d.earlyCloudTranscription
         voiceCommands = try c.decodeIfPresent(Bool.self, forKey: .voiceCommands) ?? d.voiceCommands
@@ -92,10 +105,10 @@ public struct AppSettings: Codable, Equatable, Sendable {
 
     /// Populate vocabulary/replacements from defaults when empty (first run).
     public mutating func fillDefaultsIfNeeded() {
-        if customVocabulary == nil || customVocabulary?.isEmpty == true {
+        if customVocabulary == nil {
             customVocabulary = DefaultVocabulary.codingTerms
         }
-        if textReplacements == nil || textReplacements?.isEmpty == true {
+        if textReplacements == nil {
             textReplacements = DefaultVocabulary.defaultReplacements
         }
     }

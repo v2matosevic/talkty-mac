@@ -11,7 +11,7 @@ struct OnboardingView: View {
 
     private struct Step { let n: Int; let title: String; let detail: String }
     private var steps: [Step] {
-        [Step(n: 1, title: "Download a model", detail: "In Settings, choose Large v3 Turbo or Base for quick English notes."),
+        [Step(n: 1, title: "Download a model", detail: "Choose Turbo Q5 in Models for offline dictation."),
          Step(n: 2, title: "Press \(hotkey) anywhere", detail: "From any app, press your shortcut and start speaking. Esc cancels."),
          Step(n: 3, title: "Press again to finish", detail: "Talkty copies your words. Change the destination in the main window.")]
     }
@@ -19,19 +19,19 @@ struct OnboardingView: View {
     var body: some View {
         VStack(spacing: 0) {
             VStack(spacing: 6) {
-                Image(systemName: "waveform").font(.system(size: 30)).foregroundStyle(Theme.purple)
+                TalktyMark().scaleEffect(1.3).frame(height: 32)
                 Text("Welcome to Talkty").font(.system(size: 20, weight: .semibold)).foregroundStyle(Theme.textPrimary)
                 Text("Speech to text, local by default.").font(.system(size: 13)).foregroundStyle(Theme.textMuted)
             }
             .frame(maxWidth: .infinity).padding(.vertical, 28)
-            .background(Theme.purple.opacity(0.08))
+            .background(Theme.red.opacity(0.05))
 
             VStack(alignment: .leading, spacing: 18) {
                 ForEach(steps, id: \.n) { step in
                     HStack(alignment: .top, spacing: 14) {
                         ZStack {
-                            Circle().fill(Theme.purple.opacity(0.18)).frame(width: 28, height: 28)
-                            Text("\(step.n)").font(.system(size: 13, weight: .bold)).foregroundStyle(Theme.purple)
+                            Circle().fill(Theme.red.opacity(0.16)).frame(width: 28, height: 28)
+                            Text("\(step.n)").font(.system(size: 13, weight: .bold)).foregroundStyle(Theme.red)
                         }
                         VStack(alignment: .leading, spacing: 2) {
                             Text(step.title).font(.system(size: 14, weight: .medium)).foregroundStyle(Theme.textPrimary)
@@ -45,7 +45,7 @@ struct OnboardingView: View {
 
             Spacer()
             HStack {
-                SecondaryButton(title: "Open Settings", action: onOpenSettings)
+                SecondaryButton(title: "Open Models", action: onOpenSettings)
                 Spacer()
                 PrimaryButton(title: "Get Started", action: onGetStarted)
             }
@@ -63,12 +63,7 @@ struct AboutView: View {
     var body: some View {
         VStack(spacing: 14) {
             Spacer()
-            ZStack {
-                RoundedRectangle(cornerRadius: 16).fill(LinearGradient(
-                    colors: [Theme.purple, Theme.purpleAlt], startPoint: .topLeading, endPoint: .bottomTrailing))
-                    .frame(width: 64, height: 64)
-                Image(systemName: "waveform").font(.system(size: 30, weight: .medium)).foregroundStyle(.white)
-            }
+            TalktyMark().scaleEffect(2).frame(width: 64, height: 64)
             Text("Talkty").font(.system(size: 24, weight: .semibold)).foregroundStyle(Theme.textPrimary)
             Text("Version \(version)").font(.system(size: 13)).foregroundStyle(Theme.textMuted)
             Text("Local speech-to-text powered by Whisper.\nCloud transcription is optional.")
@@ -80,7 +75,7 @@ struct AboutView: View {
                 Text("© 2026 Version2").font(.system(size: 11)).foregroundStyle(Theme.textFaint)
                 Text("·").foregroundStyle(Theme.textFaint)
                 Button("GitHub") { if let u = URL(string: Constants.repoURL) { NSWorkspace.shared.open(u) } }
-                    .buttonStyle(.plain).font(.system(size: 11)).foregroundStyle(Theme.purple)
+                    .buttonStyle(.plain).font(.system(size: 11)).foregroundStyle(Theme.red)
             }
             .padding(.bottom, 18)
         }

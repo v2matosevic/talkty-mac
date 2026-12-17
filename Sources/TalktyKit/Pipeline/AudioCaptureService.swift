@@ -9,6 +9,7 @@ import Accelerate
 public struct RawTake: Sendable {
     public let samples: [Float]
     public let sampleRate: Double
+    public var hasGap = false
     public var isEmpty: Bool { samples.isEmpty }
 
     /// Every sample is exactly zero: a muted or disconnected input, not a quiet room.
@@ -39,6 +40,8 @@ public final class AudioCaptureService: @unchecked Sendable {
     private var hwSampleRate: Double = 48000
     private var scratch: [Float] = []
     private var latestLevel: Float = 0
+    private var nextSample: AVAudioFramePosition?
+    private var gap = false
     private var meterQueued = false
     /// Bumped on every start(). The tap closure captures its generation and a callback
     /// from a retired tap (a buffer still in flight when stop() removed it) is dropped,
@@ -67,6 +70,8 @@ public final class AudioCaptureService: @unchecked Sendable {
         let format = input.outputFormat(forBus: 0)
         guard format.sampleRate > 0, format.channelCount > 0 else { throw AudioError.unavailable }
         lock.lock()
+        nextSample = nil
+        gap = false
         hwSampleRate = format.sampleRate
         hwSamples = []
         if !levelOnly { hwSamples.reserveCapacity(Int(hwSampleRate * 30)) }
@@ -74,8 +79,8 @@ public final class AudioCaptureService: @unchecked Sendable {
         let gen = generation
         lock.unlock()
         // 2048 frames (~43 ms at 48 kHz): the most audio a stop() can leave in flight.
-        input.installTap(onBus: 0, bufferSize: 2048, format: format) { [weak self] buffer, _ in
-            self?.consume(buffer, generation: gen, levelOnly: levelOnly)
+        input.installTap(onBus: 0, bufferSize: 2048, format: format) { [weak self] buffer, time in
+            self?.consume(buffer, time: time, generation: gen, levelOnly: levelOnly)
         }
         engine.prepare()
         do { try engine.start() }
@@ -103,7 +108,7 @@ public final class AudioCaptureService: @unchecked Sendable {
         // generation at the same time so a buffer still in flight is dropped.
         lock.lock(); isRecording = false; let mono = hwSamples; hwSamples = []; generation &+= 1; lock.unlock()
         Log.info("Recording stopped: \(String(format: "%.2f", Double(mono.count) / hwSampleRate))s raw @ \(Int(hwSampleRate)) Hz")
-        return RawTake(samples: mono, sampleRate: hwSampleRate)
+        return RawTake(samples: mono, sampleRate: hwSampleRate, hasGap: gap)
     }
 
     /// Resample a raw take to 16 kHz mono, auto-level it, and trim silence. CPU-bound
@@ -168,13 +173,17 @@ public final class AudioCaptureService: @unchecked Sendable {
 
     // MARK: Tap
 
-    private func consume(_ buffer: AVAudioPCMBuffer, generation gen: Int, levelOnly: Bool) {
+    private func consume(_ buffer: AVAudioPCMBuffer, time: AVAudioTime, generation gen: Int, levelOnly: Bool) {
         guard let channels = buffer.floatChannelData else { return }
         let frames = Int(buffer.frameLength)
         let chCount = Int(buffer.format.channelCount)
         guard frames > 0, chCount > 0 else { return }
         lock.lock()
         guard gen == generation else { lock.unlock(); return }
+        if time.isSampleTimeValid {
+            if let nextSample, time.sampleTime > nextSample + 1 { gap = true }
+            nextSample = time.sampleTime + Int64(frames)
+        }
         var peak: Float = 0
         func process(_ src: UnsafePointer<Float>) {
             vDSP_maxmgv(src, 1, &peak, vDSP_Length(frames))
@@ -193,7 +202,7 @@ public final class AudioCaptureService: @unchecked Sendable {
                 process(dst.baseAddress!)
             }
         }
-        latestLevel = min(1, peak)
+        latestLevel = min(1, meterQueued ? max(latestLevel, peak) : peak)
         let enqueue = !meterQueued
         meterQueued = true
         lock.unlock()
@@ -281,10 +290,7 @@ public final class AudioCaptureService: @unchecked Sendable {
         // On very quiet mics use the entire take as before.
         let end = voicedEnd(samples)
         let count = end > 0 ? end : samples.count
-        var magnitudes = [Float](repeating: 0, count: count)
-        vDSP_vabs(samples, 1, &magnitudes, 1, vDSP_Length(count))
-        vDSP_vsort(&magnitudes, vDSP_Length(magnitudes.count), 1)
-        let reference = magnitudes[Int(Float(magnitudes.count - 1) * 0.995)]
+        let reference = percentilePeak(samples, count: count)
         guard reference > 1e-5 else { return (samples, 1) }   // dead air — nothing to level
         let gain = min(maxGain, targetPeak / reference)
         guard gain > 1.1 else { return (samples, 1) }   // near level — a <10% boost isn't worth the copy
@@ -294,6 +300,27 @@ public final class AudioCaptureService: @unchecked Sendable {
         var lo: Float = -1, hi: Float = 1
         vDSP_vclip(out, 1, &lo, &hi, &out, 1, vDSP_Length(out.count))
         return (out, gain)
+    }
+
+    /// Select the same order statistic as sorting all magnitudes, without
+    /// allocating or sorting an array the length of the recording. Positive
+    /// IEEE-754 floats have the same ordering as their unsigned bit patterns.
+    static func percentilePeak(_ samples: [Float], count: Int) -> Float {
+        var rank = Int(Float(count - 1) * 0.995)
+        var prefix: UInt32 = 0, mask: UInt32 = 0
+        for shift in stride(from: 24, through: 0, by: -8) {
+            var bins = [Int](repeating: 0, count: 256)
+            for i in 0..<count {
+                let bits = abs(samples[i]).bitPattern
+                if bits & mask == prefix { bins[Int((bits >> shift) & 255)] += 1 }
+            }
+            for (bucket, n) in bins.enumerated() {
+                if rank < n { prefix |= UInt32(bucket) << shift; break }
+                rank -= n
+            }
+            mask |= 255 << shift
+        }
+        return Float(bitPattern: prefix)
     }
 
     // MARK: Silence trim (RMS, 100 ms window, 0.01 threshold, 200 ms margin)

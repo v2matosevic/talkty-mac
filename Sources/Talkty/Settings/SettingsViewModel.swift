@@ -75,12 +75,36 @@ final class SettingsViewModel: ObservableObject {
         }
     }
 
+    var hasChanges: Bool {
+        draft != store.settings || !openRouterKey.isEmpty || removeKeyRequested
+    }
+
+    func change(_ update: (inout AppSettings) -> Void) {
+        store.update(update)
+        update(&draft)
+        refreshWords()
+        onApply()
+    }
+
+    func refreshWords() {
+        vocabularyText = (draft.customVocabulary ?? []).joined(separator: ", ")
+        replacementsText = ReplacementRules.format(draft.textReplacements ?? [:])
+    }
+
+    func reload() {
+        cancel()
+        draft = store.settings
+        refreshWords()
+        inputDevices = AudioDevices.inputDevices()
+        refreshMicVolume()
+        openRouterKey = ""
+        removeKeyRequested = false
+        hasStoredKey = KeychainService.hasOpenRouterKey
+    }
+
     // MARK: Save / cancel
 
     func save() {
-        draft.customVocabulary = vocabularyText
-            .split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
-        draft.textReplacements = ReplacementRules.parse(replacementsText)
         // Persist the key BEFORE onApply() (which reloads the model + re-checks the key).
         // Typed value → replace; "Remove" → clear; left blank → keep the existing key.
         let typed = openRouterKey.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -92,6 +116,7 @@ final class SettingsViewModel: ObservableObject {
         openRouterKey = ""
         removeKeyRequested = false
         hasStoredKey = KeychainService.hasOpenRouterKey
+        draft.hints = store.settings.hints
         store.replace(draft)
         onApply()
         stopTest()
@@ -207,14 +232,6 @@ final class SettingsViewModel: ObservableObject {
         testLevel = 0
         testStatus = ""
     }
-
-    func resetVocabulary() {
-        vocabularyText = DefaultVocabulary.codingTerms.joined(separator: ", ")
-        replacementsText = ReplacementRules.format(DefaultVocabulary.defaultReplacements)
-    }
-
-    /// Rules the editor currently parses to (malformed lines don't count).
-    var replacementCount: Int { ReplacementRules.parse(replacementsText).count }
 
     func openModelsFolder() {
         try? FileManager.default.createDirectory(at: AppPaths.modelsDir, withIntermediateDirectories: true)

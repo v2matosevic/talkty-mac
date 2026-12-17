@@ -34,24 +34,28 @@ public enum TextPostProcessor {
     /// The first lookbehind skips the last dot of an ellipsis; the rest keep "e.g. the",
     /// "vs. the old", "etc. and" intact, deleting the dot there corrupts the abbreviation.
     private static let falseSentenceBreak = try! NSRegularExpression(
-        pattern: #"(?<!\.)(?<!\be\.g)(?<!\bi\.e)(?<!\betc)(?<!\bvs)(?<!\bcf)(?<!\bapprox)(?<!\bincl)\.(\s+)([a-z])"#)
+        pattern: #"(?<!\.)(?<!\be\.g)(?<!\bi\.e)(?<!\betc)(?<!\bvs)(?<!\bcf)(?<!\bapprox)(?<!\bincl)(?<!\bnpr)(?<!\btj)(?<!\bitd)\.(\s+)([a-z])"#)
     /// Leading/trailing ellipsis Whisper adds to continued segments.
     private static let segmentEllipsis = try! NSRegularExpression(pattern: #"^\s*\.{2,}\s*|\s*\.{2,}\s*$"#)
     private static let multipleSpaces = try! NSRegularExpression(pattern: #"  +"#)
     /// Exactly two periods, not part of a "..." ellipsis (both sides guarded).
     private static let doublePeriod = try! NSRegularExpression(pattern: #"(?<!\.)\.{2}(?!\.)"#)
 
-    /// Compiled vocabulary patterns, keyed by the raw replacement key. The patterns
-    /// are static for the life of a settings object, recompiling ~40 ICU regexes on
-    /// every transcription was pure hot-path waste. NSCache is documented thread-safe;
-    /// nonisolated(unsafe) only tells the compiler what Foundation already guarantees.
-    nonisolated(unsafe) private static let replacementRegexes = NSCache<NSString, NSRegularExpression>()
+    private static let literal = try! NSRegularExpression(
+        pattern: #"(?i)\x60[^\x60]*(?:\x60|$)|(?:https?://|file://|www\.)\S+|\S*[@\\/_=]\S*|--[\w-]+|\b(?:[\w-]+\.)+[a-z0-9]{1,14}\b"#)
+    private static let intentional = try! NSRegularExpression(
+        pattern: #"(?i)\b(?:subtitles?|captions?|literal(?:ly)?|closing line|quote|phrase|include the words|write the words)\b"#)
+    private static func contains(_ regex: NSRegularExpression, _ text: String) -> Bool {
+        regex.firstMatch(in: text, range: NSRange(location: 0, length: text.utf16.count)) != nil
+    }
 
     // MARK: Full pipeline
 
     /// Run the complete post-processing chain.
     public static func process(segments: [String],
                                replacements: [String: String] = [:]) -> String {
+        let source = segments.joined().trimmingCharacters(in: .whitespacesAndNewlines)
+        if contains(Spelling.command, source) { return source }
         var text = joinSegments(segments)
         text = stripHallucinations(text)
         if !replacements.isEmpty { text = applyReplacements(text, replacements) }
@@ -98,6 +102,7 @@ public enum TextPostProcessor {
     /// periods, normalizes spacing, ensures terminal punctuation.
     public static func cleanupPunctuation(_ text: String) -> String {
         if text.trimmingCharacters(in: .whitespaces).isEmpty { return text }
+        if contains(literal, text) || contains(Spelling.command, text) { return text }
         var result = replace(falseSentenceBreak, in: text, with: " $2")
         result = replace(doublePeriod, in: result, with: ".")
         result = replace(multipleSpaces, in: result, with: " ")
@@ -112,33 +117,34 @@ public enum TextPostProcessor {
     /// preserving capitalization when the matched word was capitalized.
     public static func applyReplacements(_ text: String, _ replacements: [String: String]) -> String {
         if text.trimmingCharacters(in: .whitespaces).isEmpty || replacements.isEmpty { return text }
-        var result = text
-        for (pattern, replacement) in replacements {
-            if pattern.trimmingCharacters(in: .whitespaces).isEmpty { continue }
-            let regex: NSRegularExpression
-            if let cached = replacementRegexes.object(forKey: pattern as NSString) {
-                regex = cached
-            } else if let built = try? NSRegularExpression(
-                pattern: #"\b"# + NSRegularExpression.escapedPattern(for: pattern) + #"\b"#,
-                options: [.caseInsensitive]) {
-                replacementRegexes.setObject(built, forKey: pattern as NSString)
-                regex = built
-            } else { continue }
-
-            // Walk matches back-to-front so ranges stay valid as we substitute.
-            let ns = result as NSString
-            let matches = regex.matches(in: result, range: NSRange(location: 0, length: ns.length))
-            for match in matches.reversed() {
-                let matched = ns.substring(with: match.range)
-                var sub = replacement
-                if let mFirst = matched.first, mFirst.isUppercase,
-                   let rFirst = replacement.first, rFirst.isLowercase {
-                    sub = rFirst.uppercased() + replacement.dropFirst()
-                }
-                result = (result as NSString).replacingCharacters(in: match.range, with: sub)
-            }
+        guard !contains(Spelling.command, text) else { return text }
+        var map: [String: String] = [:]
+        for key in replacements.keys.sorted() {
+            let term = key.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            if !term.isEmpty { map[term] = replacements[key] }
         }
-        return result
+        let keys = map.keys.sorted { $0.count > $1.count }
+        let alternatives = keys.map(NSRegularExpression.escapedPattern).joined(separator: "|")
+        guard !keys.isEmpty, let pattern = try? NSRegularExpression(
+            pattern: #"(?i)(?<![\w])(?:"# + alternatives + #")(?![\w])"#) else { return text }
+
+        // Match against the original string once so "a -> b" never triggers
+        // a second "b -> c" rule. Ignore URLs, file paths, flags and code.
+        let ns = text as NSString
+        let range = NSRange(location: 0, length: ns.length)
+        let protected = literal.matches(in: text, range: range).map(\.range)
+        let output = NSMutableString(string: text)
+        for match in pattern.matches(in: text, range: range).reversed() {
+            guard !protected.contains(where: { NSIntersectionRange($0, match.range).length > 0 }) else { continue }
+            let original = ns.substring(with: match.range)
+            guard var word = map[original.lowercased()] else { continue }
+            if original.first?.isUppercase == true, let first = word.first, first.isLowercase,
+               !Spelling.distinctive(word) {
+                word = first.uppercased() + word.dropFirst()
+            }
+            output.replaceCharacters(in: match.range, with: word)
+        }
+        return output as String
     }
 
     /// Strips Whisper hallucinations. Conservative by design:
@@ -148,6 +154,7 @@ public enum TextPostProcessor {
     /// - bare "Thank you", "Bye", "subscribe", trailing "you" are kept, people say those.
     public static func stripHallucinations(_ text: String) -> String {
         if text.trimmingCharacters(in: .whitespaces).isEmpty { return text }
+        if contains(intentional, text) || contains(Spelling.command, text) || text.contains("`") { return text }
         var cleaned = replace(nonSpeechTokens, in: text, with: " ")
         cleaned = replace(endOfTranscriptHallucination, in: cleaned, with: "$1")
         cleaned = replace(multipleSpaces, in: cleaned, with: " ").trimmingCharacters(in: .whitespacesAndNewlines)

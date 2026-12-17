@@ -14,37 +14,14 @@ public actor DraftOutbox {
 
     init(folder: URL = AppPaths.supportDir.appendingPathComponent("CaptureOutbox"),
          directory: URL = CompanionEndpoint.directory, session: URLSession = CompanionEndpoint.client,
-         key: @escaping @Sendable () throws -> SymmetricKey = { try DraftOutbox.keychainKey() }) {
+         key: @escaping @Sendable () throws -> SymmetricKey = { try KeychainService.storageKey(account: "draft-outbox-v1") }) {
         self.folder = folder
         self.directory = directory
         self.session = session
         self.key = key
     }
 
-    private enum Failure: Error { case keyUnavailable, invalidFile, busy }
-
-    // Never replace an existing key on a password prompt, denial or read error.
-    private static func keychainKey() throws -> SymmetricKey {
-        let attributes: [String: Any] = [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: "hr.version2.talkty",
-            kSecAttrAccount as String: "draft-outbox-v1"
-        ]
-        var query = attributes
-        query[kSecReturnData as String] = true
-        var item: CFTypeRef?
-        let status = SecItemCopyMatching(query as CFDictionary, &item)
-        if status == errSecItemNotFound {
-            let newKey = SymmetricKey(size: .bits256)
-            var add = attributes
-            add[kSecValueData as String] = newKey.withUnsafeBytes { Data($0) }
-            add[kSecAttrAccessible as String] = kSecAttrAccessibleWhenUnlockedThisDeviceOnly
-            guard SecItemAdd(add as CFDictionary, nil) == errSecSuccess else { throw Failure.keyUnavailable }
-            return newKey
-        }
-        guard status == errSecSuccess, let bytes = item as? Data, bytes.count == 32 else { throw Failure.keyUnavailable }
-        return SymmetricKey(data: bytes)
-    }
+    private enum Failure: Error { case invalidFile, busy }
 
     public func destinations() async throws -> [DraftDestination] {
         try await CompanionEndpoint.connect(.drafts, directory: directory, session: session).destinations()

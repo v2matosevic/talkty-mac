@@ -74,6 +74,18 @@ MainActor.assumeIsolated {
     }
 
     let app = NSApplication.shared
+    // An accessory app has no storyboard-provided Edit menu. Install the
+    // standard responder actions for search, vocabulary and secure fields.
+    let menu = NSMenu()
+    let edit = NSMenu(title: "Edit")
+    for (name, action, key) in [
+        ("Undo", "undo:", "z"), ("Cut", "cut:", "x"), ("Copy", "copy:", "c"),
+        ("Paste", "paste:", "v"), ("Select All", "selectAll:", "a")
+    ] {
+        edit.addItem(withTitle: name, action: NSSelectorFromString(action), keyEquivalent: key)
+    }
+    menu.addItem(withTitle: "Edit", action: nil, keyEquivalent: "").submenu = edit
+    app.mainMenu = menu
     let delegate = AppDelegate()
     app.delegate = delegate
     app.setActivationPolicy(.accessory)

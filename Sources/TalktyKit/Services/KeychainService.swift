@@ -1,5 +1,6 @@
 import Foundation
 import Security
+import CryptoKit
 
 /// Secure at-rest storage for secrets (the OpenRouter API key). The Mac-native
 /// replacement for the Windows build's DPAPI blob in settings.json: the key lives
@@ -8,6 +9,30 @@ import Security
 /// `kSecAttrAccessibleAfterFirstUnlock` keeps it readable for background launches
 /// (login item) after the user has unlocked the Mac once per boot.
 public enum KeychainService {
+    enum StorageFailure: Error { case keyUnavailable }
+    // Never replace an existing key on a password prompt, denial or read error.
+    static func storageKey(account: String, create: Bool = true) throws -> SymmetricKey {
+        let attributes: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: "hr.version2.talkty",
+            kSecAttrAccount as String: account
+        ]
+        var query = attributes
+        query[kSecReturnData as String] = true
+        var item: CFTypeRef?
+        let status = SecItemCopyMatching(query as CFDictionary, &item)
+        if status == errSecItemNotFound && create {
+            let newKey = SymmetricKey(size: .bits256)
+            var add = attributes
+            add[kSecValueData as String] = newKey.withUnsafeBytes { Data($0) }
+            add[kSecAttrAccessible as String] = kSecAttrAccessibleWhenUnlockedThisDeviceOnly
+            guard SecItemAdd(add as CFDictionary, nil) == errSecSuccess else { throw StorageFailure.keyUnavailable }
+            return newKey
+        }
+        guard status == errSecSuccess, let bytes = item as? Data, bytes.count == 32 else { throw StorageFailure.keyUnavailable }
+        return SymmetricKey(data: bytes)
+    }
+
     private static let service = "hr.version2.talkty"
     private static let openRouterAccount = "openrouter-api-key"
 

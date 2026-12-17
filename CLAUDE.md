@@ -14,7 +14,7 @@ Cloud transcription, Prompting, Hephaestus drafts and Hermes commands are option
   ML** too (`WHISPER_COREML` + fallback): if a per-model encoder `.mlmodelc` sits next
   to the `.bin`, the encode pass runs on the **Neural Engine**; otherwise it falls back
   to Metal. Apple Silicon only.
-- Min deployment target **macOS 14**. The 1.6.0 local install was tested on macOS 27.
+- Min deployment target **macOS 14**. Read [Talkty 2](docs/TALKTY-2.md) for current Mac behavior and tests.
 
 ## Layout
 
@@ -127,12 +127,13 @@ and the tests build fine either way.
   testing. Cloud models are never unloaded. See docs/REBUILD.md 1.5.0.
 - `RecordingState.failed` puts the reason on the pill (orange, 2.5 s): no speech,
   muted mic (digital silence, exact zeros), cloud error, clipboard unavailable.
-- Whisper prompt budget: whisper keeps only the LAST 223 initial-prompt tokens
-  (`n_text_ctx/2 - 1`), so an over-long prompt loses its head. The default 80-term
-  vocabulary prompt was 367 tokens: the context sentences were silently dropped and the
-  decoder saw a bare comma list. `TranscriptionService.buildPrompt` now trims terms until
-  the whole prompt fits (`WhisperEngine.tokenCount` / `maxPromptTokens`). Check with
-  `TALKTY_VOCAB=1` vs `TALKTY_VOCAB=raw` on smoke.
+- Whisper keeps the last 223 prompt tokens. Talkty 2 uses up to 200 characters
+  of English terms, with personal and promoted terms first. Learned capitalization
+  only applies after transcription. Never include it in a provider hint list.
+- On a switch to cloud, keep the previous model available for up to 90 seconds.
+  The preparation task may finish while a recording is active. Only change the
+  recording state if the controller is still waiting for that model.
+
 - Auto-paste = clipboard + synthesized ⌘V (`AutoPasteService`, method `paste`). It was
   keystroke injection in 20-char Unicode chunks until 1.4.1: WebKit/Chromium hosts fire a
   `keypress` for the first char of a multi-char key event AND an `insertText` for the
@@ -146,7 +147,7 @@ and the tests build fine either way.
   an owner-run take. The paste log confirms dispatch only.
 - Hotkey default Alt+Q (configurable); ESC cancels during recording.
 - Storage: `~/Library/Application Support/Talkty/` (settings.json, history.json,
-  Logs/, Models/). History capped at 50.
+  Logs/, Models/). History keeps 50 ordinary results and all stars. The first change encrypts the 1.x JSON history in place. Never overwrite an unreadable archive.
 - Runtime flags (`defaults write hr.version2.talkty <key> -bool YES`):
   `debugLogging` — DEBUG log lines in release builds (gated by default; needs
   relaunch). `disableAutoGain` — kill switch for the take auto-gain (read

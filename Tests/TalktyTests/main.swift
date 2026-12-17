@@ -279,7 +279,7 @@ do {
 // MARK: Cloud catalog
 do {
     let cloud = ModelCatalog.cloudModels
-    eq(cloud.count, 5, "cloud: 5 cloud models")
+    eq(cloud.count, 9, "cloud: Windows 2 speech profiles")
     check(cloud.allSatisfy { $0.isCloud }, "cloud: all isCloud")
     check(cloud.allSatisfy { $0.openRouterModelId != nil }, "cloud: all carry an OpenRouter slug")
     check(cloud.allSatisfy { $0.isDownloaded }, "cloud: report downloaded (nothing to fetch)")
@@ -344,6 +344,7 @@ check(!ModelCatalog.spec(for: "small.en").multilingual, "small.en is English-onl
 eq(Languages.resolve(requested: "auto", model: ModelCatalog.spec(for: "tiny.en")), "en", "auto→en on English model")
 eq(Languages.resolve(requested: "hr", model: ModelCatalog.spec(for: "large-v3-turbo")), "hr", "hr stays on multilingual")
 
+do { try await versionTwoTests() } catch { check(false, "Talkty 2", String(describing: error)) }
 do { try await parityTests() } catch { check(false, "parity checks", String(describing: error)) }
 
 // MARK: Report

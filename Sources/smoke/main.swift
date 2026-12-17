@@ -50,7 +50,8 @@ let samples = try readSamples16kMono(audioPath)
 let audioSecs = Double(samples.count) / 16000.0
 print("read \(samples.count) samples (\(String(format: "%.2f", audioSecs))s) in \(String(format: "%.2f", -t0.timeIntervalSinceNow))s")
 
-let engine = WhisperEngine()
+let service = TranscriptionService()
+let engine = service.engine
 let tLoad = Date()
 try engine.load(modelPath: modelPath, useGPU: true)
 print("model loaded in \(String(format: "%.2f", -tLoad.timeIntervalSinceNow))s")
@@ -74,10 +75,7 @@ if vocabMode == "raw" {
     prompt = TranscriptionService.assemblePrompt(terms: Array(DefaultVocabulary.codingTerms.prefix(80)))
 } else if vocabMode == "1" {
     // Same trimming the app applies (needs the loaded engine to tokenize).
-    let service = TranscriptionService()
-    try service.engine.load(modelPath: modelPath, useGPU: true)
-    prompt = service.buildPrompt(AppSettings())
-    service.unload()
+    prompt = service.buildPrompt(AppSettings(), language: language)
 }
 if audioCtx > 0 { print("audio_ctx override: \(audioCtx)") }
 if beamSize > 1 { print("beam search: \(beamSize) beams") }

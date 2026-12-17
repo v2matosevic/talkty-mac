@@ -1,5 +1,6 @@
 import AppKit
 import SwiftUI
+import CryptoKit
 import TalktyKit
 
 /// Off-screen rendering of key views to PNGs (via ImageRenderer) so the UI can be
@@ -12,16 +13,17 @@ enum PreviewRenderer {
         let dir = URL(fileURLWithPath: outDir)
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
 
-        let store = SettingsStore()
+        let isolated = dir.appendingPathComponent(UUID().uuidString)
+        let store = SettingsStore(url: isolated.appendingPathComponent("settings.json"))
         let vm = SettingsViewModel(store: store, onApply: {})
         vm.draft.autoPaste = true   // show the auto-paste row + its Accessibility indicator
         let models = ModelManager()
         // Render the sections directly (ImageRenderer doesn't lay out ScrollView content).
         render(ZStack(alignment: .top) {
                    Theme.bg
-                   SettingsSections(vm: vm, models: models).padding(20)
+                   SettingsSections(vm: vm, section: .recording).padding(20)
                },
-               size: CGSize(width: 440, height: 1180), name: "settings", dir: dir)
+               size: CGSize(width: 440, height: 690), name: "settings", dir: dir)
 
         render(overlay(.listening, level: 0.6, elapsed: 12),
                size: CGSize(width: 240, height: 64), name: "overlay-listening", dir: dir)
@@ -32,30 +34,72 @@ enum PreviewRenderer {
         render(overlay(.failed, level: 0, elapsed: 0),
                size: CGSize(width: 240, height: 64), name: "overlay-accessibility", dir: dir)
 
-        // Main window (with update banner + sample history)
         let mainState = AppState()
-        mainState.recordingState = .idle; mainState.modelLoaded = true
-        mainState.updateAvailable = UpdateInfo(latestVersion: "1.0.9", downloadURL: "", releaseNotes: "")
-        let mainVM = MainViewModel(history: HistoryStore())
-        mainVM.history = [
-            HistoryEntry(text: "Let me refactor the authentication middleware.", durationSeconds: 1.3),
-            HistoryEntry(text: "Deploy the staging branch to Vercel.", durationSeconds: 0.9),
-            HistoryEntry(text: "Add a Postgres index on the users table.", durationSeconds: 1.1),
-        ]
-        renderHosted(MainView(state: mainState, vm: mainVM, onToggle: {}, onSettings: {}),
-               size: CGSize(width: 422, height: 548), name: "main", dir: dir)
-
-        mainState.recordingState = .listening
-        mainState.audioLevel = 0.65
-        mainState.elapsed = 36
-        renderHosted(MainView(state: mainState, vm: mainVM, onToggle: {}, onSettings: {}),
-               size: CGSize(width: 360, height: 460), name: "main-small", dir: dir)
-
         mainState.recordingState = .idle
-        mainState.updateAvailable = nil
+        mainState.modelLoaded = true
+        mainState.preparationTime = 0.314
+        mainState.applied = AppSettings()
+        vm.draft = AppSettings()
+        vm.draft.fillDefaultsIfNeeded()
+        vm.draft.customVocabulary?.insert(contentsOf: ["Talkty", "Hephaestus", "Codex"], at: 0)
+        vm.refreshWords()
+        let history = HistoryStore(url: isolated.appendingPathComponent("history.json"), key: { _ in
+            throw CocoaError(.fileNoSuchFile)
+        })
+        let board = NSPasteboard.withUniqueName()
+        defer { board.releaseGlobally() }
+        let clipboard = ClipboardService(pasteboard: board)
+        let mainVM = MainViewModel(history: history, clipboard: clipboard)
+        mainVM.history = [
+            "Keep the phone number optional. Do not publish the website until Friday.",
+            "Change the timeout from 15 seconds to 50 seconds.",
+            "Use TypeScript and PostgreSQL.",
+            "Test the mobile layout.",
+            "Keep the staging site private.",
+            "Reply to the design feedback.",
+            "Enable dark mode in the editor.",
+            "Open the project in Visual Studio Code."
+        ].enumerated().map { index, text in
+            var entry = HistoryEntry(text: text, timestamp: Date(timeIntervalSinceNow: Double(index) * -450), durationSeconds: 0.9)
+            entry.starred = index == 0
+            return entry
+        }
+        // Drive only the isolated view model. Never post events to a live window.
+        precondition(mainVM.key(3, command: true) && mainVM.focusRequest == 1)
+        precondition(mainVM.key(125, command: false) && mainVM.selected == mainVM.history[0].id)
+        precondition(mainVM.key(125, command: false) && mainVM.selected == mainVM.history[1].id)
+        precondition(mainVM.key(36, command: false) && clipboard.getText() == mainVM.history[1].text)
+        precondition(mainVM.key(36, command: true) && mainVM.detail == mainVM.history[1])
+        mainVM.detail = nil
+        mainVM.starredOnly = true
+        precondition(mainVM.filtered.count == 1)
+        mainVM.starredOnly = false
+        mainVM.selected = nil
+        mainVM.copiedId = nil
+        mainVM.searchText = "PostgreSQL"
+        precondition(mainVM.filtered.count == 1)
+        mainVM.searchText = ""
+        let dashboard = MainView(state: mainState, vm: mainVM, history: history,
+                                 preferences: vm, models: models, onToggle: {})
+        for page in Page.allCases {
+            mainVM.page = page
+            renderHosted(dashboard, size: CGSize(width: 492, height: 600),
+                         name: page == .history ? "main" : page.rawValue.lowercased() + "-page", dir: dir)
+        }
+        mainVM.page = .history
+        var sample = mainVM.history[2]
+        sample.original = "Use type script and post gres."
+        sample.stopToText = 0.22
+        sample.modelName = "Turbo Q5"
+        renderHosted(EntryDetail(entry: sample, vm: vm, onCopy: {}), size: CGSize(width: 424, height: 425),
+                     name: "details", dir: dir)
+        mainState.recordingState = .listening
+        fill(mainState, level: 0.65)
+        mainState.elapsed = 36
+        renderHosted(dashboard, size: CGSize(width: 432, height: 490), name: "main-small", dir: dir)
+        mainState.recordingState = .idle
         mainVM.searchText = "No matching content"
-        renderHosted(MainView(state: mainState, vm: mainVM, onToggle: {}, onSettings: {}),
-                     size: CGSize(width: 422, height: 548), name: "main-search", dir: dir)
+        renderHosted(dashboard, size: CGSize(width: 492, height: 600), name: "main-search", dir: dir)
         render(OnboardingView(hotkey: "⌥Q", onOpenSettings: {}, onGetStarted: {}),
                size: CGSize(width: 500, height: 420), name: "onboarding", dir: dir)
         render(AboutView(version: "1.0.0"),
@@ -66,57 +110,28 @@ enum PreviewRenderer {
         print("rendered previews to \(outDir)")
     }
 
+    private static func fill(_ state: AppState, level: Float) {
+        for sample: Float in [0.02, 0.08, 0.21, 0.55, 0.12, 0.01, 0.35, 0.85, 0.08, 0.15, 0.04] {
+            state.meter.add(sample * level)
+        }
+    }
+
     private static func overlay(_ rs: RecordingState, level: Float, elapsed: TimeInterval) -> some View {
         let s = AppState()
-        s.recordingState = rs; s.audioLevel = level; s.elapsed = elapsed
+        s.recordingState = rs; fill(s, level: level); s.elapsed = elapsed
         if rs == .copied { s.statusText = "Copied" }
         if rs == .failed { s.statusText = "Allow Accessibility\nCopied. Press ⌘V" }
         return ZStack { Color(hex: 0x2A2A30); OverlayView(state: s) }
     }
 
-    /// The app icon: a deep violet macOS squircle (824 in a 1024 canvas, continuous
-    /// corners — Apple's icon grid) with a lit-from-above sheen, a glass rim
-    /// highlight, and a raised waveform glyph so it reads native rather than flat.
     struct IconView: View {
-        private var squircle: RoundedRectangle { RoundedRectangle(cornerRadius: 185, style: .continuous) }
         var body: some View {
-            ZStack {
-                squircle
-                    .fill(LinearGradient(stops: [
-                        .init(color: Color(hex: 0x8E70F2), location: 0.0),
-                        .init(color: Color(hex: 0x6E56CF), location: 0.52),
-                        .init(color: Color(hex: 0x4B37AE), location: 1.0),
-                    ], startPoint: .top, endPoint: .bottom))
-                    .frame(width: 824, height: 824)
-                    // Lit-from-above sheen.
-                    .overlay(
-                        squircle
-                            .fill(RadialGradient(colors: [.white.opacity(0.30), .white.opacity(0)],
-                                                 center: UnitPoint(x: 0.5, y: -0.08),
-                                                 startRadius: 0, endRadius: 640))
-                            .frame(width: 824, height: 824)
-                    )
-                    // Glass rim highlight along the top edge.
-                    .overlay(
-                        squircle
-                            .strokeBorder(LinearGradient(colors: [.white.opacity(0.5), .white.opacity(0.04)],
-                                                         startPoint: .top, endPoint: .bottom), lineWidth: 2.5)
-                            .frame(width: 824, height: 824)
-                    )
-                    .shadow(color: .black.opacity(0.28), radius: 34, y: 22)
-
-                HStack(spacing: 30) {
-                    bar(196); bar(330); bar(474); bar(566); bar(474); bar(330); bar(196)
-                }
-                .shadow(color: Color(hex: 0x2A1C66).opacity(0.40), radius: 12, y: 7)
-            }
-            .frame(width: 1024, height: 1024)
-        }
-        private func bar(_ h: CGFloat) -> some View {
-            Capsule()
-                .fill(LinearGradient(colors: [.white, .white.opacity(0.85)],
-                                     startPoint: .top, endPoint: .bottom))
-                .frame(width: 44, height: h)
+            RoundedRectangle(cornerRadius: 185, style: .continuous)
+                .fill(LinearGradient(colors: [Color(hex: 0x292A30), Theme.bg], startPoint: .top, endPoint: .bottom))
+                .frame(width: 824, height: 824)
+                .overlay(TalktyMark().scaleEffect(25))
+                .shadow(color: .black.opacity(0.28), radius: 34, y: 22)
+                .frame(width: 1024, height: 1024)
         }
     }
 

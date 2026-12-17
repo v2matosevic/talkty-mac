@@ -34,59 +34,6 @@ final class DarkWindowController: NSWindowController {
     }
 }
 
-private struct Placeholder: View {
-    let title: String
-    var body: some View {
-        VStack(spacing: 8) {
-            Text(title).font(.system(size: 18, weight: .semibold)).foregroundStyle(Theme.textPrimary)
-            Text("Coming together in the next build.").font(.system(size: 13)).foregroundStyle(Theme.textMuted)
-        }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-    }
-}
-
-@MainActor
-final class SettingsWindowController: NSObject, NSWindowDelegate {
-    private let window: NSWindow
-    private let vm: SettingsViewModel
-    private let models = ModelManager()
-
-    init(settings: SettingsStore, state: AppState, onApply: @escaping () -> Void) {
-        vm = SettingsViewModel(store: settings, state: state, onApply: onApply)
-        window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 440, height: 720),
-                          styleMask: [.titled, .closable, .fullSizeContentView],
-                          backing: .buffered, defer: false)
-        window.title = "Settings"
-        window.titlebarAppearsTransparent = true
-        window.titleVisibility = .hidden
-        window.isMovableByWindowBackground = true
-        window.backgroundColor = NSColor(Theme.bg)
-        // See DarkWindowController: opt out of release-on-close so reopening Settings
-        // doesn't retain a freed NSWindow (EXC_BAD_ACCESS in show()).
-        window.isReleasedWhenClosed = false
-        window.center()
-
-        let root = SettingsView(vm: vm, models: models,
-                                onSave: { [weak window] in window?.close() },
-                                onCancel: { [weak window] in window?.close() })
-        window.contentView = NSHostingView(rootView: root)
-        super.init()
-        window.delegate = self
-    }
-
-    func show() {
-        models.refresh()
-        NSApp.activate(ignoringOtherApps: true)
-        window.makeKeyAndOrderFront(nil)
-    }
-
-    // Stop the permission watch whenever the window closes (Save/Cancel/X all route here).
-    func windowWillClose(_ notification: Notification) {
-        vm.cancel()
-        vm.stopPermissionWatch()
-    }
-}
-
 @MainActor
 final class AboutWindowController {
     private let controller: DarkWindowController

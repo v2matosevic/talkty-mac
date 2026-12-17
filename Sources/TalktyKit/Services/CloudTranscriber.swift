@@ -25,7 +25,7 @@ public final class CloudTranscriber: @unchecked Sendable {
     /// Transient failures (rate limit, gateway hiccup, dropped connection) are retried
     /// once after a short pause instead of failing the take.
     public func transcribe(samples: [Float], modelId: String, language: String,
-                           apiKey: String, retry: Bool = true) async -> TranscriptionResult {
+                           apiKey: String, retry: Bool = true, terms: [String] = []) async -> TranscriptionResult {
         let audioSeconds = Double(samples.count) / Constants.sampleRate
         Log.info("CLOUD transcription: model=\(modelId) audio=\(String(format: "%.1f", audioSeconds))s lang=\(language)")
 
@@ -40,7 +40,7 @@ public final class CloudTranscriber: @unchecked Sendable {
             Log.warning("Cloud audio is \(Int(audioSeconds))s, over OpenRouter's ~\(Int(Constants.cloudMaxAudioSeconds))s/request limit; the call may time out.")
         }
 
-        guard let request = buildRequest(samples: samples, modelId: modelId, language: language, apiKey: apiKey) else {
+        guard let request = buildRequest(samples: samples, modelId: modelId, language: language, apiKey: apiKey, terms: terms) else {
             return .failure("Failed to encode cloud request.")
         }
 
@@ -49,11 +49,12 @@ public final class CloudTranscriber: @unchecked Sendable {
         Log.warning("Cloud transcription: transient failure (\(first.errorMessage ?? "?")), retrying once")
         try? await Task.sleep(nanoseconds: 800_000_000)
         guard !Task.isCancelled else { return .cancelled }
-        let (second, _) = await attempt(request)
+        var (second, _) = await attempt(request)
+        second.retried = true
         return second
     }
 
-    private func buildRequest(samples: [Float], modelId: String, language: String, apiKey: String) -> URLRequest? {
+    func buildRequest(samples: [Float], modelId: String, language: String, apiKey: String, terms: [String]) -> URLRequest? {
         let wav = Self.encodeWav(samples, sampleRate: Int(Constants.sampleRate))
         var payload: [String: Any] = [
             "model": modelId,
@@ -63,6 +64,19 @@ public final class CloudTranscriber: @unchecked Sendable {
         ]
         let lang = language.lowercased()
         if !lang.isEmpty && lang != "auto" { payload["language"] = lang }
+
+        let hints = Array(terms.prefix(50))
+        switch modelId {
+        case "microsoft/mai-transcribe-2":
+            var azure: [String: Any] = ["modelOptions": ["transcribeStyle": "clean"]]
+            if !hints.isEmpty { azure["phraseList"] = ["phrases": hints] }
+            payload["provider"] = ["options": ["azure": azure]]
+        case "microsoft/mai-transcribe-2.5":
+            if !hints.isEmpty { payload["keyterms"] = hints }
+        case let id where id.hasPrefix("openai/"):
+            if !hints.isEmpty { payload["prompt"] = hints.joined(separator: ", ") }
+        default: break
+        }
 
         var request = URLRequest(url: Self.endpoint)
         request.httpMethod = "POST"

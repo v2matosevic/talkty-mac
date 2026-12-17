@@ -1,39 +1,110 @@
 import SwiftUI
 import TalktyKit
 
+enum PreferencePage: String, CaseIterable {
+    case recording = "Recording", delivery = "Delivery", speed = "Speed", cloud = "Cloud"
+    case destination = "Draft destination", permissions = "Mac permissions", general = "General", updates = "Setup and updates"
+}
+
 struct SettingsView: View {
     @ObservedObject var vm: SettingsViewModel
-    @ObservedObject var models: ModelManager
+    @ObservedObject var state: AppState
+    @ObservedObject var history: HistoryStore
     let onSave: () -> Void
     let onCancel: () -> Void
+    @State private var section: PreferencePage?
+    @State private var destination = false
+    @State private var clear = false
+
+    private func hint(_ page: PreferencePage) -> String {
+        switch page {
+        case .recording: vm.draft.hotkey.displayString
+        case .delivery: vm.draft.outputName
+        case .speed: vm.draft.useGPU ? "Metal" : "CPU"
+        case .cloud: vm.hasStoredKey ? "Key saved" : "Add key"
+        case .destination: state.destination?.label ?? "Hephaestus"
+        case .permissions: "Check access"
+        case .general: "Startup and history"
+        case .updates: UpdateService().currentVersion
+        }
+    }
 
     var body: some View {
         VStack(spacing: 0) {
-            header
-            ScrollView {
-                SettingsSections(vm: vm, models: models).padding(20)
+            if let section {
+                HStack {
+                    Button { vm.cancel(); self.section = nil } label: { Label("Settings", systemImage: "chevron.left") }
+                        .buttonStyle(.plain).foregroundStyle(Theme.textMuted)
+                    Spacer()
+                    Text(section.rawValue).font(.headline)
+                }.padding(.horizontal, 22).padding(.top, 18)
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 16) {
+                        SettingsSections(vm: vm, section: section)
+                        if section == .general {
+                            Text("50 recent results plus starred items").foregroundStyle(Theme.textMuted)
+                            Button("Clear unstarred history…") { clear = true }
+                        }
+                        if section == .permissions {
+                            HStack {
+                                Text(PermissionsService.hasMicrophone ? "Microphone granted" : "Microphone access needed")
+                                Spacer()
+                                Button("Microphone settings") { PermissionsService.openMicrophoneSettings() }
+                            }
+                            Text(history.persistenceError ? "History unavailable" : "History storage available")
+                        }
+                    }.frame(maxWidth: .infinity, alignment: .leading).padding(20)
+                }
+                if section != .permissions && section != .updates { footer }
+            } else {
+                ScrollView {
+                    VStack(spacing: 0) {
+                        ForEach(PreferencePage.allCases, id: \.self) { page in
+                            Button {
+                                if page == .destination { destination = true }
+                                else { section = page }
+                            } label: {
+                                HStack(spacing: 12) {
+                                    Text(page.rawValue).font(.system(size: 14, weight: .medium))
+                                    Spacer()
+                                    Text(hint(page)).foregroundStyle(Theme.textMuted).lineLimit(1).truncationMode(.middle)
+                                    Image(systemName: "chevron.right").font(.caption).foregroundStyle(Theme.textFaint)
+                                }.contentShape(Rectangle()).frame(height: 48)
+                            }.buttonStyle(.plain)
+                            Divider()
+                        }
+                    }.padding(.horizontal, 23).padding(.top, 8)
+                }
+                HStack {
+                    Button("Quit Talkty") { NSApp.terminate(nil) }.buttonStyle(.plain)
+                    Spacer()
+                    if vm.hasChanges {
+                        SecondaryButton(title: "Cancel") { vm.reload() }
+                        PrimaryButton(title: "Save") { vm.save() }.disabled(shortcutConflict)
+                    }
+                }.padding(.horizontal, 22).frame(height: 54)
             }
-            footer
         }
-        .frame(width: 440, height: 720)
         .background(Theme.bg)
-        .onAppear { models.refresh(); vm.startPermissionWatch() }
+        .onAppear { vm.startPermissionWatch() }
+        .onDisappear { vm.cancel(); vm.stopPermissionWatch() }
+        .sheet(isPresented: $destination) { DraftPicker(state: state) }
+        .alert("Clear unstarred history?", isPresented: $clear) {
+            Button("Cancel", role: .cancel) {}
+            Button("Clear", role: .destructive) { history.clearUnstarred() }
+        }
     }
 
-    private var header: some View {
-        HStack {
-            Text("Settings").font(.system(size: 16, weight: .semibold)).foregroundStyle(Theme.textPrimary)
-            Spacer()
-        }
-        .padding(.horizontal, 20).padding(.vertical, 14)
-        .background(Theme.bg)
+    private var shortcutConflict: Bool {
+        (vm.draft.voiceCommands && vm.draft.hotkey == HotkeyConfig(keyCode: 13, modifiers: .option))
+            || (vm.draft.pasteLastShortcut && vm.draft.hotkey == HotkeyConfig(keyCode: 12, modifiers: [.option, .shift]))
     }
 
     private var footer: some View {
         HStack {
-            let conflict = vm.draft.voiceCommands && vm.draft.hotkey == HotkeyConfig(keyCode: 13, modifiers: .option)
+            let conflict = shortcutConflict
             if conflict {
-                Text("Choose a different dictation shortcut. ⌥W runs commands.")
+                Text("Choose a different dictation shortcut.")
                     .font(.system(size: 11)).foregroundStyle(Theme.orange)
             }
             Spacer()
@@ -46,21 +117,34 @@ struct SettingsView: View {
     }
 }
 
-/// The scrollable section stack (separated so it renders without a ScrollView).
 struct SettingsSections: View {
     @ObservedObject var vm: SettingsViewModel
-    @ObservedObject var models: ModelManager
+    let section: PreferencePage
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 22) {
-            modelSection
-            cloudSection
-            promptingSection
-            microphoneSection
-            languageSection
-            behaviorSection
-            vocabularySection
-            shortcutSection
+        VStack(alignment: .leading, spacing: 18) {
+            switch section {
+            case .recording:
+                shortcutSection
+                microphoneSection
+                playback
+            case .delivery: delivery
+            case .speed: speed
+            case .cloud:
+                cloudSection
+                CheckRow(label: "Send vocabulary hints to supported cloud models", isOn: $vm.draft.sendCloudHints,
+                         subtitle: "Only the hints you configure. Learned spellings stay on this Mac.")
+                CheckRow(label: "Start cloud transcription during pauses", isOn: $vm.draft.earlyCloudTranscription,
+                         subtitle: "May upload before you stop, even if you cancel. Can cost one extra request per take.")
+                promptingSection
+            case .permissions: accessibilityStatus
+            case .general:
+                CheckRow(label: "Launch at login", isOn: $vm.draft.launchAtLogin)
+                CheckRow(label: "Sound feedback", isOn: $vm.draft.soundFeedback)
+                CheckRow(label: "Show notification", isOn: $vm.draft.showNotification)
+            case .updates: UpdateSection()
+            case .destination: EmptyView()
+            }
         }
     }
 
@@ -87,38 +171,11 @@ struct SettingsSections: View {
                             }
                         }
                     }
-                    Text("Uses your OpenRouter key (above). If a model is unavailable, Talkty falls back to the others automatically — your dictation is never lost.")
+                    Text("Uses your OpenRouter key (above). If a model is unavailable, Talkty falls back to the others automatically.")
                         .font(.system(size: 11)).foregroundStyle(Theme.textFaint)
                         .fixedSize(horizontal: false, vertical: true)
                 }
             }
-        }
-    }
-
-    // MARK: Models
-
-    private var modelSection: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            SectionLabel(text: "Model")
-            ForEach(ModelTier.localTiers, id: \.self) { tier in
-                let specs = ModelCatalog.models(in: tier)
-                if !specs.isEmpty {
-                    Text(tier.title).font(.system(size: 11, weight: .medium)).foregroundStyle(Theme.textMuted)
-                    Card {
-                        VStack(spacing: 0) {
-                            ForEach(Array(specs.enumerated()), id: \.element.id) { idx, spec in
-                                ModelRow(spec: spec, selectedId: $vm.draft.modelId, models: models)
-                                if idx < specs.count - 1 {
-                                    Divider().background(Theme.border).padding(.vertical, 8)
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-            Button("Open models folder") { vm.openModelsFolder() }
-                .buttonStyle(.plain)
-                .font(.system(size: 11)).foregroundStyle(Theme.purple)
         }
     }
 
@@ -128,18 +185,10 @@ struct SettingsSections: View {
     /// stays the private, offline default; nothing here sends audio unless a cloud model
     /// is selected.
     private var cloudSection: some View {
-        let cloud = ModelCatalog.cloudModels
         return VStack(alignment: .leading, spacing: 10) {
             SectionLabel(text: "Cloud (OpenRouter)")
             Card {
                 VStack(alignment: .leading, spacing: 0) {
-                    ForEach(Array(cloud.enumerated()), id: \.element.id) { idx, spec in
-                        ModelRow(spec: spec, selectedId: $vm.draft.modelId, models: models)
-                        if idx < cloud.count - 1 {
-                            Divider().background(Theme.border).padding(.vertical, 8)
-                        }
-                    }
-                    Divider().background(Theme.border).padding(.vertical, 12)
                     HStack {
                         Text("OpenRouter API key").font(.system(size: 12)).foregroundStyle(Theme.textMuted)
                         if vm.hasStoredKey {
@@ -161,7 +210,7 @@ struct SettingsSections: View {
                         .padding(8)
                         .background(RoundedRectangle(cornerRadius: 8).fill(Theme.bg))
                         .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Theme.border, lineWidth: 1))
-                    Text("Stored in your macOS Keychain — never in settings. Get a key at openrouter.ai/keys. Cloud models send audio to OpenRouter and cost per use; local models stay fully offline. The same key powers Prompting (the ✦ toggle on the recording pill).")
+                    Text("Stored in your macOS Keychain. Get a key at openrouter.ai/keys. Cloud models send audio to OpenRouter and cost per use; local models stay fully offline. The same key powers Prompting (the ✦ toggle on the recording pill).")
                         .font(.system(size: 11)).foregroundStyle(Theme.textFaint)
                         .fixedSize(horizontal: false, vertical: true)
                         .padding(.top, 6)
@@ -193,7 +242,7 @@ struct SettingsSections: View {
                                     .font(Theme.mono(12)).foregroundStyle(Theme.textPrimary)
                             }
                             NativeSlider(value: micVolumeBinding)
-                            Text("System-wide input level — the same slider as System Settings → Sound.")
+                            Text("Changes the input level in System Settings.")
                                 .font(.system(size: 11)).foregroundStyle(Theme.textFaint)
                         }
                     }
@@ -221,67 +270,38 @@ struct SettingsSections: View {
         Binding(get: { Double(vm.micVolume ?? 0) }, set: { vm.setMicVolume(Float($0)) })
     }
 
-    // MARK: Language
-
-    private var languageSection: some View {
+    private var playback: some View {
         VStack(alignment: .leading, spacing: 10) {
-            SectionLabel(text: "Language")
-            Card {
-                VStack(alignment: .leading, spacing: 8) {
-                    Picker("", selection: $vm.draft.language) {
-                        ForEach(Languages.all) { lang in Text(lang.name).tag(lang.code) }
-                    }.labelsHidden().pickerStyle(.menu).tint(Theme.textPrimary)
-                    if !ModelCatalog.spec(for: vm.draft.modelId).multilingual {
-                        Text("The selected model is English-only; transcription uses English.")
-                            .font(.system(size: 11)).foregroundStyle(Theme.textFaint)
-                    }
-                }
+            CheckRow(label: "Lower playback", isOn: $vm.draft.duckVolumeWhileRecording,
+                     subtitle: "Restore the previous volume unless you change it.")
+            if vm.draft.duckVolumeWhileRecording {
+                Stepper(value: $vm.draft.volumeDuckLevel, in: 0.05...1.0, step: 0.05) {
+                    Text("Keep \(Int((vm.draft.volumeDuckLevel * 100).rounded()))% of current volume")
+                }.padding(.leading, 28)
             }
         }
     }
 
-    // MARK: Behavior
+    private var delivery: some View {
+        VStack(alignment: .leading, spacing: 18) {
+            Text(vm.draft.outputName).font(.headline)
+            CheckRow(label: "Copy to clipboard", isOn: $vm.draft.copyToClipboard)
+            CheckRow(label: "Auto-paste at cursor", isOn: $vm.draft.autoPaste,
+                     subtitle: "If the destination changes, find your result in History.")
+            CheckRow(label: "Paste last result (⌥⇧Q)", isOn: $vm.draft.pasteLastShortcut)
+            if vm.draft.autoPaste || vm.draft.pasteLastShortcut { accessibilityStatus }
+        }
+    }
 
-    private var behaviorSection: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            SectionLabel(text: "Behavior")
-            Card {
-                VStack(alignment: .leading, spacing: 12) {
-                    CheckRow(label: "Copy to clipboard", isOn: $vm.draft.copyToClipboard)
-                    CheckRow(label: "Auto-paste at cursor", isOn: $vm.draft.autoPaste,
-                             subtitle: "Pastes your text at the cursor in any app")
-                    if vm.draft.autoPaste { accessibilityStatus }
-                    CheckRow(label: "Show notification", isOn: $vm.draft.showNotification)
-                    CheckRow(label: "Sound feedback", isOn: $vm.draft.soundFeedback,
-                             subtitle: "Subtle start/done cues while dictating")
-                    CheckRow(label: "Launch at login", isOn: $vm.draft.launchAtLogin,
-                             subtitle: "Start Talkty automatically when you log in")
-                    CheckRow(label: "Lower volume while recording", isOn: $vm.draft.duckVolumeWhileRecording,
-                             subtitle: "Dims music/other audio so your voice is captured cleanly")
-                    if vm.draft.duckVolumeWhileRecording {
-                        HStack {
-                            Text("Lower other audio to").font(.system(size: 12)).foregroundStyle(Theme.textMuted)
-                            Stepper(value: $vm.draft.volumeDuckLevel, in: 0.05...1.0, step: 0.05) {
-                                Text("\(Int(vm.draft.volumeDuckLevel * 100))%")
-                                    .font(Theme.mono(12)).foregroundStyle(Theme.textPrimary)
-                            }
-                        }
-                        .padding(.leading, 28)
-                    }
-                    Divider().background(Theme.border)
-                    CheckRow(label: "Metal GPU acceleration", isOn: $vm.draft.useGPU,
-                             subtitle: "Recommended on Apple Silicon")
-                    if vm.draft.model.isCloud {
-                        CheckRow(label: "Start cloud transcription during pauses", isOn: $vm.draft.earlyCloudTranscription,
-                                 subtitle: "May upload audio before you stop, even if you cancel. Can cost one extra request per take.")
-                    } else {
-                        CheckRow(label: "Higher accuracy (beam search)", isOn: $vm.draft.enhancedDecoding,
-                                 subtitle: "Compares five alternatives locally. May catch more details and takes longer.")
-                    }
-                    CheckRow(label: "Free memory when idle", isOn: $vm.draft.unloadModelWhenIdle,
-                             subtitle: "Unloads the model after 15 minutes without dictation; it reloads while you speak")
-                }
-            }
+    private var speed: some View {
+        VStack(alignment: .leading, spacing: 18) {
+            CheckRow(label: "Metal GPU acceleration", isOn: $vm.draft.useGPU, subtitle: "Recommended on Apple Silicon")
+            CheckRow(label: "Faster finish", isOn: $vm.draft.fasterFinish,
+                     subtitle: "Transcribe locally during pauses. Only reuse identical recordings.")
+            CheckRow(label: "Free memory when idle", isOn: $vm.draft.unloadModelWhenIdle,
+                     subtitle: "Unload after 15 minutes. Reload while you speak.")
+            CheckRow(label: "Careful mode", isOn: $vm.draft.enhancedDecoding,
+                     subtitle: "Compare five alternatives locally. Slower.")
         }
     }
 
@@ -301,46 +321,6 @@ struct SettingsSections: View {
             }
         }
         .padding(.leading, 28)
-    }
-
-    // MARK: Vocabulary
-
-    private var vocabularySection: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            SectionLabel(text: "Vocabulary")
-            Card {
-                VStack(alignment: .leading, spacing: 12) {
-                    CheckRow(label: "Use custom vocabulary", isOn: $vm.draft.useCustomVocabulary,
-                             subtitle: "Biases Whisper toward your terms")
-                    if vm.draft.useCustomVocabulary {
-                        Text("Terms (comma-separated)").font(.system(size: 11)).foregroundStyle(Theme.textMuted)
-                        TextEditor(text: $vm.vocabularyText)
-                            .font(.system(size: 12)).foregroundStyle(Theme.textPrimary)
-                            .scrollContentBackground(.hidden)
-                            .frame(height: 70)
-                            .padding(6)
-                            .background(RoundedRectangle(cornerRadius: 8).fill(Theme.bg))
-                            .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Theme.border, lineWidth: 1))
-                        Text("Replacements (one per line: misheard => correct)").font(.system(size: 11)).foregroundStyle(Theme.textMuted)
-                        TextEditor(text: $vm.replacementsText)
-                            .font(Theme.mono(11)).foregroundStyle(Theme.textPrimary)
-                            .scrollContentBackground(.hidden)
-                            .frame(height: 110)
-                            .padding(6)
-                            .background(RoundedRectangle(cornerRadius: 8).fill(Theme.bg))
-                            .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Theme.border, lineWidth: 1))
-                        HStack {
-                            Text("\(vm.replacementCount) replacements. Matching is case-insensitive on whole words.")
-                                .font(.system(size: 11)).foregroundStyle(Theme.textFaint)
-                            Spacer()
-                            Button("Reset to defaults") { vm.resetVocabulary() }
-                                .buttonStyle(.plain)
-                                .font(.system(size: 11)).foregroundStyle(Theme.purple)
-                        }
-                    }
-                }
-            }
-        }
     }
 
     // MARK: Shortcut
@@ -364,8 +344,10 @@ struct SettingsSections: View {
                         }.buttonStyle(.plain)
                     }
                     Divider().background(Theme.border)
-                    CheckRow(label: "Hermes voice commands (⌥W)", isOn: $vm.draft.voiceCommands,
-                             subtitle: "Press once to start and again to stop. Sends text to the local Hermes voice service, which can run actions. Never pastes.")
+                    if vm.draft.voiceCommands {
+                        CheckRow(label: "Legacy Hermes voice commands (⌥W)", isOn: $vm.draft.voiceCommands,
+                                 subtitle: "Sends commands to Hermes. Turning this off retires the shortcut.")
+                    }
                     CheckRow(label: "Push-to-talk", isOn: $vm.draft.pushToTalk,
                              subtitle: "Hold the key to record, release to stop (vs. press to toggle)")
                 }
@@ -399,55 +381,32 @@ private struct PromptingModelRow: View {
     }
 }
 
-/// A single model row: name, badges, size, and a select/download/progress control.
-private struct ModelRow: View {
-    let spec: ModelSpec
-    @Binding var selectedId: String
-    @ObservedObject var models: ModelManager
 
+private struct UpdateSection: View {
+    @State private var update: UpdateInfo?
+    @State private var checking = false
+    @State private var checked = false
     var body: some View {
-        HStack(spacing: 10) {
-            Image(systemName: selectedId == spec.id ? "largecircle.fill.circle" : "circle")
-                .font(.system(size: 15))
-                .foregroundStyle(selectedId == spec.id ? Theme.purple : Theme.textFaint)
-            VStack(alignment: .leading, spacing: 2) {
-                HStack(spacing: 6) {
-                    Text(spec.displayName).font(.system(size: 13, weight: .medium)).foregroundStyle(Theme.textPrimary)
-                    if spec.recommended { Pill(text: "Recommended", color: Theme.green) }
-                    if spec.multilingual && !spec.isCloud { Pill(text: "Multilingual", color: Theme.purple) }
-                }
-                Text("\(spec.detail)  ·  \(spec.sizeDisplay)").font(.system(size: 11)).foregroundStyle(Theme.textMuted)
-            }
-            Spacer()
-            control
-        }
-        .contentShape(Rectangle())
-        // Cloud profiles are always selectable (no download); local needs the file present.
-        .onTapGesture { if spec.isCloud || models.isDownloaded(spec.id) { selectedId = spec.id } }
-    }
-
-    @ViewBuilder private var control: some View {
-        if spec.isCloud {
-            Pill(text: "Cloud", color: Theme.purple)
-        } else {
-            switch models.states[spec.id] {
-            case .downloading(let p):
-                VStack(alignment: .trailing, spacing: 3) {
-                    LevelBar(fraction: p.fraction, color: Theme.purple, height: 5).frame(width: 70)
-                    Text("\(Int(p.fraction * 100))%").font(Theme.mono(10)).foregroundStyle(Theme.textMuted)
-                }
-                Button { models.cancel(spec.id) } label: {
-                    Image(systemName: "xmark.circle.fill").foregroundStyle(Theme.textFaint)
-                }.buttonStyle(.plain)
-            default:
-                if models.isDownloaded(spec.id) {
-                    Pill(text: "Downloaded", color: Theme.green)
+        VStack(alignment: .leading, spacing: 10) {
+            SectionLabel(text: "Setup and updates")
+            HStack {
+                Text("Talkty " + UpdateService().currentVersion)
+                Spacer()
+                if let update, let link = URL(string: update.downloadURL) {
+                    Link("Download " + update.latestVersion, destination: link)
                 } else {
-                    Button { models.download(spec) } label: {
-                        Image(systemName: "arrow.down.circle").font(.system(size: 16)).foregroundStyle(Theme.purple)
-                    }.buttonStyle(.plain)
+                    Button(checking ? "Checking…" : "Check for updates") {
+                        checking = true
+                        Task {
+                            update = await UpdateService().checkForUpdates()
+                            checking = false
+                            checked = true
+                        }
+                    }.disabled(checking)
                 }
+                Button("Quit") { NSApp.terminate(nil) }
             }
-        }
+            if checked && update == nil { Text("No newer version found.").foregroundStyle(Theme.textMuted) }
+        }.font(.system(size: 12)).foregroundStyle(Theme.textPrimary)
     }
 }

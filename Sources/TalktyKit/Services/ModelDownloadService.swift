@@ -1,4 +1,5 @@
 import Foundation
+import CryptoKit
 
 public struct DownloadProgress: Equatable, Sendable {
     public var bytesDownloaded: Int64
@@ -20,18 +21,18 @@ public struct DownloadProgress: Equatable, Sendable {
     }
 }
 
-/// Downloads ggml models with HTTP Range resume, bounded retries, and a 95%-size
-/// validation (no strict hash — HuggingFace re-hashes). Ported from the Windows
-/// ModelDownloadService; URLSession replaces HttpClient.
+/// Resume the partial file, then verify every byte before making a model visible.
 public final class ModelDownloadService: @unchecked Sendable {
     public enum DownloadError: Error, CustomStringConvertible {
         case badResponse(Int)
         case tooSmall(Int64, Int64)
+        case invalidDigest
         case cancelled
         public var description: String {
             switch self {
             case .badResponse(let c): return "Server returned HTTP \(c)"
             case .tooSmall(let got, let want): return "Incomplete download (\(got) of \(want) bytes)"
+            case .invalidDigest: return "Download failed verification. Download again."
             case .cancelled: return "Download cancelled"
             }
         }
@@ -46,6 +47,7 @@ public final class ModelDownloadService: @unchecked Sendable {
     /// `.part` file if present. Throws on repeated failure or cancellation.
     public func download(_ spec: ModelSpec,
                          progress: @escaping @Sendable (DownloadProgress) -> Void) async throws {
+        guard !spec.isCloud, let digest = spec.digest else { throw DownloadError.invalidDigest }
         let dest = spec.localURL
         let part = dest.appendingPathExtension("part")
         guard let url = URL(string: spec.url) else { throw DownloadError.badResponse(0) }
@@ -66,17 +68,35 @@ public final class ModelDownloadService: @unchecked Sendable {
             }
         }
 
-        // Validate (95% threshold) and move into place.
-        let size = (try? FileManager.default.attributesOfItem(atPath: part.path)[.size] as? Int64) ?? 0
-        guard size >= Int64(Double(spec.approxBytes) * 0.95) else {
-            throw DownloadError.tooSmall(size, spec.approxBytes)
+        let size = (try FileManager.default.attributesOfItem(atPath: part.path)[.size] as? Int64) ?? 0
+        guard size >= spec.approxBytes else { throw DownloadError.tooSmall(size, spec.approxBytes) }
+        guard try Self.verify(part, digest: digest) else {
+            // A corrupt prefix cannot be resumed successfully.
+            try? FileManager.default.removeItem(at: part)
+            throw DownloadError.invalidDigest
         }
-        try? FileManager.default.removeItem(at: dest)
-        try FileManager.default.moveItem(at: part, to: dest)
+        try Task.checkCancellation()
+        if FileManager.default.fileExists(atPath: dest.path) {
+            _ = try FileManager.default.replaceItemAt(dest, withItemAt: part)
+        } else {
+            try FileManager.default.moveItem(at: part, to: dest)
+        }
         Log.info("Model downloaded: \(spec.id) (\(size) bytes)")
     }
 
+    static func verify(_ url: URL, digest: String) throws -> Bool {
+        let handle = try FileHandle(forReadingFrom: url)
+        defer { try? handle.close() }
+        var sha = SHA256()
+        while let chunk = try handle.read(upToCount: 1 << 20), !chunk.isEmpty {
+            try Task.checkCancellation()
+            sha.update(data: chunk)
+        }
+        return sha.finalize().map { String(format: "%02x", $0) }.joined() == digest
+    }
+
     public func deleteModel(_ spec: ModelSpec) {
+        guard !spec.isCloud, !spec.fileName.isEmpty else { return }
         try? FileManager.default.removeItem(at: spec.localURL)
         try? FileManager.default.removeItem(at: spec.localURL.appendingPathExtension("part"))
     }
@@ -121,8 +141,16 @@ public final class ModelDownloadService: @unchecked Sendable {
         if let len = http.value(forHTTPHeaderField: "Content-Length"), let n = Int64(len) {
             total = http.statusCode == 206 ? existing + n : n
         }
+        // Never truncate an existing partial download on an HTTP error.
+        if http.statusCode == 416, existing > 0 { return } // already complete? check digest
+        guard http.statusCode == 200 || http.statusCode == 206 else {
+            throw DownloadError.badResponse(http.statusCode)
+        }
         let handle: FileHandle
-        if http.statusCode == 206, existing > 0 {
+        if http.statusCode == 206 {
+            guard http.value(forHTTPHeaderField: "Content-Range")?.hasPrefix("bytes \(existing)-") == true
+            else { throw DownloadError.badResponse(206) }
+            if existing == 0 { fm.createFile(atPath: part.path, contents: nil) }
             handle = try FileHandle(forWritingTo: part)
             try handle.seekToEnd()
         } else {
@@ -130,9 +158,6 @@ public final class ModelDownloadService: @unchecked Sendable {
             existing = 0
             fm.createFile(atPath: part.path, contents: nil)
             handle = try FileHandle(forWritingTo: part)
-        }
-        guard http.statusCode == 200 || http.statusCode == 206 else {
-            try? handle.close(); throw DownloadError.badResponse(http.statusCode)
         }
         defer { try? handle.close() }
 
@@ -157,6 +182,7 @@ public final class ModelDownloadService: @unchecked Sendable {
                 }
             }
         }
+        try Task.checkCancellation()
         if !buffer.isEmpty {
             try handle.write(contentsOf: buffer)
             downloaded += Int64(buffer.count)
